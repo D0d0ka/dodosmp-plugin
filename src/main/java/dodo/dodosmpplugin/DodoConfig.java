@@ -2,6 +2,7 @@ package dodo.dodosmpplugin;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import com.google.gson.annotations.SerializedName;
 import net.fabricmc.loader.api.FabricLoader;
 
 import java.io.IOException;
@@ -10,6 +11,8 @@ import java.io.Writer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Collections;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -27,6 +30,9 @@ public class DodoConfig {
 
     private Map<String, Boolean> features = new LinkedHashMap<>();
     private Map<String, Boolean> settings = new LinkedHashMap<>();
+    private List<String> rules = new ArrayList<>();
+    @SerializedName("join_message")
+    private String joinMessage = "";
 
     /** Tagastab singleton-instants, laadib vajadusel failist. */
     public static DodoConfig getInstance() {
@@ -63,6 +69,30 @@ public class DodoConfig {
         return Collections.unmodifiableMap(settings);
     }
 
+    public List<String> getRules() {
+        return Collections.unmodifiableList(rules);
+    }
+
+    /** Lisab reegli ja tagastab selle 1-põhise numbri. */
+    public int addRule(String rule) {
+        rules.add(rule);
+        return rules.size();
+    }
+
+    public boolean removeRule(int number) {
+        if (number < 1 || number > rules.size()) return false;
+        rules.remove(number - 1);
+        return true;
+    }
+
+    public String getJoinMessage() {
+        return joinMessage;
+    }
+
+    public void setJoinMessage(String message) {
+        joinMessage = message;
+    }
+
     /** Loab või loob config faili. */
     public static DodoConfig load() {
         if (Files.exists(CONFIG_PATH)) {
@@ -71,6 +101,8 @@ public class DodoConfig {
                 if (loaded != null) {
                     if (loaded.features == null) loaded.features = new LinkedHashMap<>();
                     if (loaded.settings == null) loaded.settings = new LinkedHashMap<>();
+                    if (loaded.rules == null) loaded.rules = new ArrayList<>();
+                    if (loaded.joinMessage == null) loaded.joinMessage = "";
                     instance = loaded;
                     return loaded;
                 }

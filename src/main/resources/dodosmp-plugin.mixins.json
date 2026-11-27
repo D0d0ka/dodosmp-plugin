@@ -5,7 +5,10 @@
 	"mixins": [
 		"ExampleMixin",
 		"PotionBrewingMixin",
-		"RecipeManagerMixin"
+		"RecipeManagerMixin",
+		"ScytheLivingEntityMixin",
+		"ScythePlayerMixin",
+		"ScytheEnchantmentMixin"
 	],
 	"injectors": {
 		"defaultRequire": 1

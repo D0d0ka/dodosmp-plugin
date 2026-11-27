@@ -4,6 +4,9 @@ import dodo.dodosmpplugin.command.DodoCommand;
 import dodo.dodosmpplugin.feature.CheaperGoldenAppleFeature;
 import dodo.dodosmpplugin.feature.CraftableGodAppleFeature;
 import dodo.dodosmpplugin.feature.VodkaFeature;
+import dodo.dodosmpplugin.feature.JoinMessageFeature;
+import dodo.dodosmpplugin.feature.RulesFeature;
+import dodo.dodosmpplugin.feature.ScytheFeature;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.minecraft.resources.Identifier;
@@ -33,7 +36,10 @@ public class DodosmpPlugin implements ModInitializer {
         List<DodoFeature> features = List.of(
                 new VodkaFeature(),
                 new CheaperGoldenAppleFeature(),
-                new CraftableGodAppleFeature()
+                new CraftableGodAppleFeature(),
+                new JoinMessageFeature(),
+                new RulesFeature(),
+                new ScytheFeature()
         );
 
         // Registreeri kõik feature'id (igaüks kontrollib ise, kas on config-is lubatud)

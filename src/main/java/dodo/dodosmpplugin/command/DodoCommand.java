@@ -2,6 +2,7 @@ package dodo.dodosmpplugin.command;
 
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.BoolArgumentType;
+import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.context.CommandContext;
 import dodo.dodosmpplugin.DodoConfig;
@@ -27,6 +28,7 @@ public class DodoCommand {
     private static final Map<String, String> KNOWN_SETTINGS = new LinkedHashMap<>();
     static {
         KNOWN_SETTINGS.put("auto_reload", "Jooksutab /reload automaatselt, kui crafting feature'i toggledatakse");
+        KNOWN_SETTINGS.put("join_message", "Mängijale liitumisel saadetav sõnum (tühi tekst lülitab välja)");
     }
 
     public static void register(CommandDispatcher<CommandSourceStack> dispatcher,
@@ -50,7 +52,23 @@ public class DodoCommand {
                 .then(Commands.literal("settings")
                     .then(Commands.literal("list")
                         .executes(DodoCommand::executeSettingsList))
+                    .then(Commands.literal("add")
+                        .then(Commands.literal("rule")
+                            .then(Commands.argument("rule", StringArgumentType.string())
+                                .executes(DodoCommand::executeAddRule))))
+                    .then(Commands.literal("remove")
+                        .then(Commands.literal("rule")
+                            .then(Commands.argument("rule_number", IntegerArgumentType.integer(1))
+                                .suggests((ctx, b) -> {
+                                    int count = DodoConfig.getInstance().getRules().size();
+                                    for (int i = 1; i <= count; i++) b.suggest(Integer.toString(i));
+                                    return b.buildFuture();
+                                })
+                                .executes(DodoCommand::executeRemoveRule))))
                     .then(Commands.literal("set")
+                        .then(Commands.literal("join_message")
+                            .then(Commands.argument("text", StringArgumentType.string())
+                                .executes(DodoCommand::executeJoinMessageSet)))
                         .then(Commands.argument("key", StringArgumentType.word())
                             .suggests((ctx, b) -> { KNOWN_SETTINGS.keySet().forEach(b::suggest); return b.buildFuture(); })
                             .then(Commands.argument("value", BoolArgumentType.bool())
@@ -104,9 +122,21 @@ public class DodoCommand {
         DodoConfig config = DodoConfig.getInstance();
         StringBuilder sb = new StringBuilder("=== DodoSMP Settings ===\n");
         for (Map.Entry<String, String> entry : KNOWN_SETTINGS.entrySet()) {
+            if (entry.getKey().equals("join_message")) {
+                sb.append("join_message = ").append(config.getJoinMessage().isEmpty()
+                        ? "(empty)" : config.getJoinMessage())
+                  .append(" — ").append(entry.getValue()).append("\n");
+                continue;
+            }
             boolean val = config.getSetting(entry.getKey(), false);
             sb.append(val ? "[ON]  " : "[OFF] ").append(entry.getKey())
               .append(" — ").append(entry.getValue()).append("\n");
+        }
+        sb.append("Rules:\n");
+        List<String> rules = config.getRules();
+        if (rules.isEmpty()) sb.append("(none)\n");
+        for (int i = 0; i < rules.size(); i++) {
+            sb.append(i + 1).append(") ").append(rules.get(i)).append("\n");
         }
         ctx.getSource().sendSystemMessage(Component.literal(sb.toString().trim()));
         return 1;
@@ -116,7 +146,7 @@ public class DodoCommand {
         String key = StringArgumentType.getString(ctx, "key");
         boolean value = BoolArgumentType.getBool(ctx, "value");
 
-        if (!KNOWN_SETTINGS.containsKey(key)) {
+        if (!KNOWN_SETTINGS.containsKey(key) || key.equals("join_message")) {
             ctx.getSource().sendSystemMessage(Component.literal(
                 "Unknown setting: " + key + ". Use /dodosmpplugin settings list to see available settings."));
             return 0;
@@ -127,6 +157,42 @@ public class DodoCommand {
         config.save();
         ctx.getSource().sendSystemMessage(Component.literal(
             "Setting '" + key + "' set to " + value + "."));
+        return 1;
+    }
+
+    private static int executeAddRule(CommandContext<CommandSourceStack> ctx) {
+        String rule = StringArgumentType.getString(ctx, "rule");
+        if (rule.isBlank()) {
+            ctx.getSource().sendFailure(Component.literal("Rule cannot be empty."));
+            return 0;
+        }
+        DodoConfig config = DodoConfig.getInstance();
+        int number = config.addRule(rule);
+        config.save();
+        ctx.getSource().sendSystemMessage(Component.literal("Added rule " + number + ") " + rule));
+        return 1;
+    }
+
+    private static int executeRemoveRule(CommandContext<CommandSourceStack> ctx) {
+        int number = IntegerArgumentType.getInteger(ctx, "rule_number");
+        DodoConfig config = DodoConfig.getInstance();
+        if (!config.removeRule(number)) {
+            ctx.getSource().sendFailure(Component.literal(
+                    "No rule with number " + number + ". Use /dodosmpplugin settings list to see rules."));
+            return 0;
+        }
+        config.save();
+        ctx.getSource().sendSystemMessage(Component.literal("Removed rule " + number + ". Remaining rules renumbered."));
+        return 1;
+    }
+
+    private static int executeJoinMessageSet(CommandContext<CommandSourceStack> ctx) {
+        String text = StringArgumentType.getString(ctx, "text");
+        DodoConfig config = DodoConfig.getInstance();
+        config.setJoinMessage(text);
+        config.save();
+        ctx.getSource().sendSystemMessage(Component.literal(
+                text.isBlank() ? "Join message cleared." : "Join message set to: " + text));
         return 1;
     }
 
