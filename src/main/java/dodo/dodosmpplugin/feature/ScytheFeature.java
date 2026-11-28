@@ -13,8 +13,31 @@ import net.minecraft.world.item.Items;
 import net.minecraft.world.item.component.AttackRange;
 import net.minecraft.world.item.component.CustomData;
 
+import java.util.Map;
+import java.util.WeakHashMap;
+
 public class ScytheFeature implements DodoFeature {
     private static final String RANGE_BACKUP = "dodosmp_scythe_range";
+    // ItemStack uses identity equality. Weak keys do not keep discarded stacks alive.
+    private static final Map<ItemStack, RangeState> RANGE_STATES = new WeakHashMap<>();
+
+    private record RangeState(boolean enabled, CustomData data, AttackRange range) {
+        boolean matches(boolean enabled, CustomData data, AttackRange range) {
+            // Components are immutable; changed references invalidate this cache.
+            return this.enabled == enabled && this.data == data && this.range == range;
+        }
+    }
+
+    private static class ScytheRange {
+        private static final AttackRange VALUE = create();
+
+        private static AttackRange create() {
+            AttackRange spear = Items.IRON_SPEAR.components().get(DataComponents.ATTACK_RANGE);
+            // Extend reach without introducing the spear's two-block close-range dead zone.
+            return new AttackRange(0, spear.maxRange(), 0, spear.maxCreativeRange(),
+                    spear.hitboxMargin(), spear.mobFactor());
+        }
+    }
 
     @Override
     public String getId() {
@@ -45,36 +68,43 @@ public class ScytheFeature implements DodoFeature {
         // Actual stack components are synchronized to unmodified clients, so their
         // targeting range agrees with the server. Update existing and newly acquired hoes.
         ServerTickEvents.START_SERVER_TICK.register(server -> {
+            boolean enabled = DodoConfig.getInstance().isEnabled("scythe");
             for (var player : server.getPlayerList().getPlayers()) {
                 var inventory = player.getInventory();
                 for (int slot = 0; slot < inventory.getContainerSize(); slot++) {
-                    updateRange(inventory.getItem(slot));
+                    updateRange(inventory.getItem(slot), enabled);
                 }
-                updateRange(player.containerMenu.getCarried());
+                updateRange(player.containerMenu.getCarried(), enabled);
             }
         });
     }
 
     public static void updateRange(ItemStack stack) {
+        updateRange(stack, DodoConfig.getInstance().isEnabled("scythe"));
+    }
+
+    private static void updateRange(ItemStack stack, boolean enabled) {
         if (stack.isEmpty() || !stack.is(ItemTags.HOES)) return;
         CustomData data = stack.getOrDefault(DataComponents.CUSTOM_DATA, CustomData.EMPTY);
-        if (isScythe(stack)) {
-            AttackRange spear = Items.IRON_SPEAR.components().get(DataComponents.ATTACK_RANGE);
-            // Extend reach without introducing the spear's two-block close-range dead zone.
-            AttackRange range = new AttackRange(0, spear.maxRange(), 0, spear.maxCreativeRange(),
-                    spear.hitboxMargin(), spear.mobFactor());
-            if (!data.copyTag().contains(RANGE_BACKUP)) {
+        AttackRange currentRange = stack.get(DataComponents.ATTACK_RANGE);
+        RangeState state = RANGE_STATES.get(stack);
+        if (state != null && state.matches(enabled, data, currentRange)) return;
+
+        CompoundTag tag = data.copyTag();
+        if (enabled) {
+            AttackRange range = ScytheRange.VALUE;
+            if (!tag.contains(RANGE_BACKUP)) {
                 CompoundTag backup = new CompoundTag();
                 // An empty backup means the original stack had no range component.
                 backup.storeNullable("original", AttackRange.CODEC, stack.get(DataComponents.ATTACK_RANGE));
                 backup.putBoolean("had_custom_data", stack.has(DataComponents.CUSTOM_DATA));
-                CustomData.update(DataComponents.CUSTOM_DATA, stack, tag -> tag.put(RANGE_BACKUP, backup));
+                tag.put(RANGE_BACKUP, backup);
+                stack.set(DataComponents.CUSTOM_DATA, CustomData.of(tag));
             }
             if (!range.equals(stack.get(DataComponents.ATTACK_RANGE))) {
                 stack.set(DataComponents.ATTACK_RANGE, range);
             }
-        } else if (data.copyTag().contains(RANGE_BACKUP)) {
-            CompoundTag tag = data.copyTag();
+        } else if (tag.contains(RANGE_BACKUP)) {
             CompoundTag backup = tag.getCompoundOrEmpty(RANGE_BACKUP);
             AttackRange original = backup.read("original", AttackRange.CODEC).orElse(null);
             if (original == null) stack.remove(DataComponents.ATTACK_RANGE);
@@ -86,5 +116,8 @@ public class ScytheFeature implements DodoFeature {
                 stack.set(DataComponents.CUSTOM_DATA, CustomData.of(tag));
             }
         }
+        RANGE_STATES.put(stack, new RangeState(enabled,
+                stack.getOrDefault(DataComponents.CUSTOM_DATA, CustomData.EMPTY),
+                stack.get(DataComponents.ATTACK_RANGE)));
     }
 }
