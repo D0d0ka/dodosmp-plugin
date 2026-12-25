@@ -7,6 +7,7 @@ import dodo.dodosmpplugin.feature.VodkaFeature;
 import dodo.dodosmpplugin.feature.JoinMessageFeature;
 import dodo.dodosmpplugin.feature.RulesFeature;
 import dodo.dodosmpplugin.feature.ScytheFeature;
+import dodo.dodosmpplugin.feature.AntiXrayFeature;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.minecraft.resources.Identifier;
@@ -39,7 +40,8 @@ public class DodosmpPlugin implements ModInitializer {
                 new CraftableGodAppleFeature(),
                 new JoinMessageFeature(),
                 new RulesFeature(),
-                new ScytheFeature()
+                new ScytheFeature(),
+                new AntiXrayFeature()
         );
 
         // Registreeri kõik feature'id (igaüks kontrollib ise, kas on config-is lubatud)

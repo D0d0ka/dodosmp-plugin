@@ -7,6 +7,7 @@ import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.context.CommandContext;
 import dodo.dodosmpplugin.DodoConfig;
 import dodo.dodosmpplugin.DodoFeature;
+import dodo.dodosmpplugin.feature.AntiXrayFeature;
 import net.minecraft.commands.CommandBuildContext;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
@@ -112,7 +113,9 @@ public class DodoCommand {
                 ctx.getSource()
             );
         } else {
-            String suffix = needsReload ? " Run /reload for this to take effect." : " Change takes effect immediately.";
+            String suffix = needsReload ? " Run /reload for this to take effect."
+                    : featureId.equals(AntiXrayFeature.ID) ? " Loaded chunks refresh progressively; no /reload is needed."
+                    : " Change takes effect immediately.";
             ctx.getSource().sendSystemMessage(Component.literal(capitalize(featureId) + " " + action + "." + suffix));
         }
         return 1;

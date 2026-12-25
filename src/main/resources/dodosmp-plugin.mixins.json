@@ -8,7 +8,15 @@
 		"RecipeManagerMixin",
 		"ScytheLivingEntityMixin",
 		"ScythePlayerMixin",
-		"ScytheEnchantmentMixin"
+		"ScytheEnchantmentMixin",
+		"AntiXrayPacketMixin",
+		"AntiXrayWorldMixin",
+		"AntiXrayChunkSenderMixin",
+		"AntiXrayChunkDataAccessor",
+		"AntiXrayBlockEntityInfoAccessor",
+		"AntiXrayTrackedEntityMixin",
+		"AntiXrayTrackedEntityAccessor",
+		"AntiXrayChunkMapMixin"
 	],
 	"injectors": {
 		"defaultRequire": 1

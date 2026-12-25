@@ -3,7 +3,7 @@
 	"id": "dodosmp-plugin",
 	"version": "${version}",
 	"name": "DodoSMP Plugin",
-	"description": "Server-side SMP plugin: Vodka potion, Cheaper Golden Apple, Craftable God Apple.",
+	"description": "Server-side SMP features with per-player anti-xray, cave/base hiding and entity visibility.",
 	"authors": [
 		"dodo"
 	],

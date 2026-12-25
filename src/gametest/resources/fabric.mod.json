@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "id": "dodosmp-plugin-tests",
+  "version": "1.0.0",
+  "name": "DodoSMP server tests",
+  "environment": "server",
+  "mixins": ["dodosmp-tests.mixins.json"],
+  "entrypoints": {
+    "fabric-gametest": ["dodo.dodosmpplugin.antixray.AntiXrayTests"]
+  }
+}

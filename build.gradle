@@ -32,6 +32,24 @@ dependencies {
 	modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
 }
 
+fabricApi {
+	configureTests {
+		createSourceSet = true
+		modId = 'dodosmp-plugin-tests'
+		enableGameTests = true
+		enableClientGameTests = false
+		eula = false
+	}
+}
+
+loom.runs.named('gameTest') {
+	vmArg "-Dfabric-api.gametest.report-file=${layout.buildDirectory.file('test-results/gametest.xml').get().asFile.absolutePath}"
+	if (providers.gradleProperty('antiXrayBenchmark').isPresent()) {
+		vmArg "-Ddodosmp.antixray.benchmark=${providers.gradleProperty('antiXrayBenchmark').get()}"
+		vmArg "-Ddodosmp.antixray.benchmark-dir=${layout.buildDirectory.dir('reports/antixray').get().asFile.absolutePath}"
+	}
+}
+
 processResources {
 	def version = project.version
 	inputs.property "version", version
