@@ -1,7 +1,0 @@
-{
-  "required": true,
-  "package": "dodo.dodosmpplugin.antixray.mixin",
-  "compatibilityLevel": "JAVA_21",
-  "mixins": ["TrackingTestAccessor"],
-  "injectors": {"defaultRequire": 1}
-}

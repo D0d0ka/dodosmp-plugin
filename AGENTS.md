@@ -79,3 +79,10 @@ Missing feature keys default to `true`. Missing setting keys default to `false`.
 - **`"environment": "server"`** in `fabric.mod.json` — vanilla clients can join without the mod.
 - Crafting recipes are JSON files loaded by the data pack system; `RecipeManagerMixin` removes disabled ones after each `apply()` (supports `/reload`).
 - Brewing/potion registration happens via `PotionBrewingMixin` (injected into `PotionBrewing.mix/hasMix/isIngredient`) — **no custom Potion registry entry**, so vanilla clients can connect. `BuiltInRegistries.POTION` entries are synced to clients and will block vanilla connections.
+
+## Attribute Swapping — Preserve Existing Behavior
+
+- **Never remove, disable, or nerf any existing attribute-swapping behavior.** This is an explicit user requirement.
+- Preserve weapon/tool swaps and all existing attribute/component changes, including scythe range, attack damage, attack speed, mining speed, movement speed, and knockback.
+- Anti-cheat checks must honor the server's current legitimate attributes, item components, effects, and vanilla swapping semantics. Attribute swapping itself must not be flagged as cheating.
+- Mining checks must allow vanilla's current-tool/current-attribute calculation after a swap; do not replace it with accumulated historical tool speeds that remove the benefit of swapping.

@@ -30,6 +30,8 @@ public class DodoConfig {
 
     private Map<String, Boolean> features = new LinkedHashMap<>();
     private Map<String, Boolean> settings = new LinkedHashMap<>();
+    @SerializedName("anti_xray_blocks")
+    private Map<String, String> antiXrayBlocks = defaultAntiXrayBlocks();
     private List<String> rules = new ArrayList<>();
     @SerializedName("join_message")
     private String joinMessage = "";
@@ -69,6 +71,27 @@ public class DodoConfig {
         return Collections.unmodifiableMap(settings);
     }
 
+    public static Map<String, String> defaultAntiXrayBlocks() {
+        Map<String, String> blocks = new LinkedHashMap<>();
+        blocks.put("minecraft:overworld", "minecraft:stone");
+        blocks.put("minecraft:the_nether", "minecraft:netherrack");
+        blocks.put("minecraft:the_end", "minecraft:end_stone");
+        return blocks;
+    }
+
+    public String getAntiXrayBlock(String dimension) {
+        String configured = antiXrayBlocks.get(dimension);
+        return configured != null ? configured : defaultAntiXrayBlocks().getOrDefault(dimension, "minecraft:stone");
+    }
+
+    public void setAntiXrayBlock(String dimension, String block) { antiXrayBlocks.put(dimension, block); }
+
+    public Map<String, String> getAntiXrayBlocks() {
+        Map<String, String> blocks = defaultAntiXrayBlocks();
+        blocks.putAll(antiXrayBlocks);
+        return Collections.unmodifiableMap(blocks);
+    }
+
     public List<String> getRules() {
         return Collections.unmodifiableList(rules);
     }
@@ -101,6 +124,7 @@ public class DodoConfig {
                 if (loaded != null) {
                     if (loaded.features == null) loaded.features = new LinkedHashMap<>();
                     if (loaded.settings == null) loaded.settings = new LinkedHashMap<>();
+                    if (loaded.antiXrayBlocks == null) loaded.antiXrayBlocks = defaultAntiXrayBlocks();
                     if (loaded.rules == null) loaded.rules = new ArrayList<>();
                     if (loaded.joinMessage == null) loaded.joinMessage = "";
                     instance = loaded;

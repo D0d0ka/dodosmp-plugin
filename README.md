@@ -57,99 +57,220 @@ spectators. Vanilla clients need no mod. Toggle it with:
 /dodosmpplugin disable anti-xray
 ```
 
-Each player receives a private view of the world. Blocks hidden behind opaque
-geometry are replaced by height-based cover, including the **air inside caves
-and underground bases**, ores, chests and building materials. In the Overworld:
+The surface is sent normally. Underground blocks, cave air and building materials
+initially use a cover block chosen for each dimension: **stone** in the Overworld,
+**netherrack** in the Nether and **end stone** in the End. The real server world,
+collisions and saves are unchanged. Configure each dimension independently:
 
-| Y | Hidden block sent to the client |
-|---|---|
-| -64 through -60 | Bedrock |
-| -59 through -1 | Deepslate |
-| 0 through 59 | Stone |
-| 60 through 62 | Dirt |
-| 63 | Grass block |
-| 64 and above | Air |
-
-The bottom five bedrock layers follow the dimension's minimum Y; the remaining
-height bands are the same in all dimensions. The server's real blocks, collisions,
-inventories and saves are unchanged. Looking through windows reveals real blocks;
-closed opaque doors and solid walls block sight. Visibility is checked in every
-direction from the player's camera, so turning around does not require a refresh.
-
-Initial chunks and later single-block, section and bundled updates are filtered.
-Hidden block entity tags, chest animations, breaking particles and server particles
-are withheld. Chunk palettes are rebuilt from scratch and heightmaps describe the
-masked view. Hidden light sources and light-section presence are masked too.
-Occluded entities are removed from vanilla tracking, then paired again when
-visible, including their equipment and metadata. Locator bar waypoints follow
-entity visibility so they cannot disclose hidden entities' coordinates. The
-player's own camera and riding group remain tracked.
-
-Moving, mining or changing walls causes visible blocks and block entities to be
-restored and newly occluded blocks to be masked again. Nearby sections have
-priority; distant sections and toggled chunks refresh progressively without
-`/reload`. Initial batches contain at most **one chunk**, built from cached cover
-palettes. A small area around the camera can be restored immediately if work
-allowance remains; other cells stay covered until their visibility is checked.
-
-Block visibility has a shared allowance for **all players and initial packets**:
-1.5 ms of active work, 24,000 voxel lookups and 1,024 candidate cells per tick.
-Background jobs process at most 256 cells per player per turn and resume from the
-same cell when interrupted, rather than finishing a whole section after a deadline.
-Whole sections behind a proven complete opaque plane and unchanged uniform cover
-sections can be skipped. Stable stationary views stop scanning once their queues
-drain; movement and relevant world changes schedule new work. Changing one opaque
-material into another does not invalidate every visibility result.
-
-**Light packets never trace visibility rays.** They reuse already proven visible
-cells and uniform light buffers; unknown cells receive synthetic cover lighting.
-This removes the expensive full-chunk light raycasts responsible for the original
-watchdog crash. Entity checks run after vanilla's range test, reuse results while
-positions and geometry are unchanged, and share a separate 0.75 ms / 8,000-lookup
-allowance. Extra stationary-entity tracking checks run in five staggered groups,
-so visibility changes can take up to 250 ms, or longer under exhausted work limits.
-
-These are work limits for anti-xray calculations, not a guarantee of total server
-tick time: packet serialization, vanilla generation, lighting and other mods still
-cost CPU. Under load or after a teleport, terrain can appear progressively and
-lighting can temporarily use cover values. Exhaustion keeps unknown data hidden.
-Block visibility uses center and face samples; narrow openings can cause
-conservative hiding at edges.
-
-This filters world and entity data sent by this mod's vanilla packet paths.
-Already visited terrain can still be remembered by a client. Biomes, maps, normal
-audible sounds, and custom data sent by other mods are not concealed. Test server
-load and client rendering with your intended player count and view distance.
-
-Server-side packet and tracking regression tests run as part of `build`:
-
-```bash
-./gradlew runGameTest  # isolated test world under build/run/gameTest
-./gradlew build       # includes tests; output: build/libs/dodosmp-plugin-1.0.0.jar
+```text
+/dodosmpplugin settings set anti_xray_block minecraft:overworld minecraft:stone
+/dodosmpplugin settings set anti_xray_block minecraft:the_nether minecraft:netherrack
+/dodosmpplugin settings set anti_xray_block minecraft:the_end minecraft:end_stone
+/dodosmpplugin settings list
 ```
 
-The test mod is separate from the production JAR. Tests cover two-player packet
-isolation, hidden cave air, clean palettes, block entity data, chunk and block
-updates, mining/re-hiding, doors and glass, entity tracking, lighting, locator
-waypoints, toggles, chunk unloading, height bands and negative-coordinate rays.
-Results are written to `build/test-results/gametest.xml`.
+The block must be opaque and have no block entity. Changes refresh loaded chunks
+in batches without restarting. Custom dimension IDs are supported and default to
+stone. The equivalent top-level field in `config/dodosmp.json` is:
 
-The optional open-sky benchmark reproduces the former light-ray hotspot:
-
-```bash
-./gradlew runGameTest -PantiXrayBenchmark=current
+```json
+"anti_xray_blocks": {
+  "minecraft:overworld": "minecraft:stone",
+  "minecraft:the_nether": "minecraft:netherrack",
+  "minecraft:the_end": "minecraft:end_stone"
+}
 ```
 
-JSON timings are written to `build/reports/antixray/current.json`. In a local Mac
-comparison, four initial chunk filters took 182–357 ms each before the change and
-approximately 0.3–0.6 ms afterwards. The new path defers visibility work, so these
-numbers measure initial packet latency, not time to fully reveal a whole view.
-This is an isolated test, not a Raspberry Pi benchmark.
+A shared natural-terrain height cache follows mountains above Y=64. Trees and
+wooden roofs are skipped; neighboring heights preserve exposed cliff faces.
+Floating ice over water is skipped when finding the seabed, so frozen lakes keep
+their water. Solid ice terrain still counts as terrain. End islands retain their
+undersides and the void below them.
 
-For a small Raspberry Pi server, a conservative starting point in
-`server.properties` is `view-distance=6` and `simulation-distance=4`; increase them
-only after measuring your actual world and player load. Restart after replacing
-the JAR. The updated implementation logs `cached lighting (v2)` on startup.
+Discovery now works in **whole 16×16×16 sections**. A six-face connectivity graph
+starts at the camera and follows connected sections across all chunks received by
+that client. There is no 32-block discovery radius. Surface observers can discover
+distant mountain cave mouths through the same graph. The camera's own traversable
+section is immediately real when its chunk arrives. Open sections use a palette
+fast path; mixed sections cache their air/transparent-block connectivity and
+invalidate it when walls or doors change. Solid sections stop further traversal.
+
+Reveals use bulk vanilla chunk palettes, so each section becomes real together
+instead of streaming individual layers or thousands of block updates. Discovered
+sections remain real until the chunk leaves the client. **Everything inside a
+discovered section is revealed**, including isolated pockets and ores in that
+16-cube. This coarser protection is the tradeoff for faster cave discovery. Surface
+entities use normal tracking; underground entities, block entity data, lighting
+and locator waypoints follow the published section map.
+
+There are no per-block sight rays or periodic whole-view rescans. Discovery has a
+server-wide allowance of 2 ms / 64 section steps per tick. Publication is limited
+to eight bulk chunk updates per tick across all players, at most four per player's
+turn. Initial vanilla chunk sending is not throttled. Light packets preserve
+surface data and mask unknown underground cells without starting discovery work.
+
+Large views can still take multiple ticks to discover and publish. These limits
+cover discovery work and packet counts; chunk generation, packet serialization
+and other mods still cost CPU. Biomes, maps, sounds and custom packets from other
+mods are not concealed. Clients can remember explored terrain.
+
+Run the isolated server tests and build with Java 25:
+
+```bash
+./gradlew runGameTest
+./gradlew build
+```
+
+The separate test mod covers atomic section reveals, caves over 100 blocks away,
+distant mountain mouths, frozen lakes, End islands, dimension settings and admin
+commands, player-specific data, lighting, updates, cache invalidation, toggles,
+unloading and bounded/idle work. It is not included in the production JAR.
+Results: `build/test-results/gametest.xml`. An optional eight-chunk cave benchmark:
+
+```bash
+./gradlew runGameTest -PantiXrayBenchmark=sections-v4
+```
+
+Timings: `build/reports/antixray/sections-v4.json`. Restart the server after replacing
+the JAR; the new anti-xray startup message ends with `(v4)`.
+
+## Anti-cheat
+
+`anticheat` is enabled by default for survival/adventure players, including
+operators. Creative and spectator players are exempt. Vanilla clients need no mod.
+The existing `anti-xray` feature remains a separate toggle.
+
+```text
+/dodosmpplugin enable anticheat
+/dodosmpplugin disable anticheat
+/dodosmpplugin settings set anticheat_alerts true
+/dodosmpplugin settings set anticheat_log_only true
+```
+
+Changes apply immediately. `anticheat_log_only` defaults to `false`; setting it to
+`true` logs detections while allowing actions through for observation. Alerts to
+admins (op level 2+) default to `false`. Console logs are limited to one message
+per player per five seconds, with a count of suppressed flags. There are no
+automatic bans or punishments; actions are rejected, early mining waits for
+completion, and invalid movement is corrected with vanilla teleports.
+
+The module checks:
+
+- **FastBreak / fast blocks:** mining duration comes from server ticks and the
+  server's current tool, enchantments, effects and mining attributes. Early
+  completion cannot destroy the block until enough server time has passed.
+  Aborting, replacing the block or starting another block discards old progress.
+  Normal instant mining, including zero-hardness blocks, remains allowed. A
+  separate 30-breaks/sec limit with a 16-block burst bounds instant-block spam.
+- **FastPlace:** block-item use is limited to 16 attempts/sec with an eight-action
+  burst. This is a server gameplay limit; very high manual click rates can also
+  exceed it. Rejected actions correct predicted blocks and inventory.
+- **Reach and walls:** block interactions and melee use the server's real range
+  and collision shapes, with a small reach tolerance. Solid obstructions block
+  interactions. Forged out-of-block hit coordinates are rejected.
+- **Combat spam:** melee is limited to 24 attacks/sec with a 12-attack burst.
+  Legitimate high attack-speed attributes raise this allowance.
+- **Speed, hovering and NoFall ground spoofing:** horizontal movement uses a
+  forgiving budget based on the current movement-speed attribute. Unsupported
+  hovering/ascent lasting over four seconds is corrected, with extra allowance
+  for custom jump strength. Claimed ground contact must have server-side support,
+  so airborne ground flags cannot erase falling distance.
+- **Packet floods / timer:** movement and client-tick-end packets are limited to
+  25/sec with a 40-packet burst each. Common action and inventory packets share
+  a 120/sec limit with an 80-packet burst. Monotonic wall time and burst credit
+  accommodate packet bunching and server lag. Cancelled predicted actions still
+  receive acknowledgements, and outbound corrections are rate limited.
+- **Step / HighJump:** implausible single-packet upward displacement is checked
+  against current step height and jump strength. Delayed packets receive extra
+  time allowance; server impulses and existing movement exemptions still apply.
+- **Entity interaction exploits:** right-click and `interactAt` packets must be
+  within the current entity-interaction range, have a finite hit point near the
+  entity's actual bounding box, and reach a visible part of the entity. Several
+  visibility samples allow interactions over low walls. Melee retains its own
+  attribute-aware checks.
+- **Inventory input and automation:** invalid slots, mouse/hotbar buttons,
+  drag-crafting phases and predicted slot indices are rejected before menu
+  mutation. Inventory clicks, crafting requests and menu buttons share a
+  60-actions/sec budget with a 64-action burst, allowing normal full-chest drags.
+  Offhand/hotbar swaps remain supported. Old menu IDs and state IDs remain under
+  vanilla's handling so delayed packets are not treated as cheating.
+- **Vehicle timer and malformed packets:** vehicle movement has a separate
+  25-packets/sec budget with a 40-packet burst. Non-finite vehicle coordinates and
+  rotations are rejected, and riders receive the server's vehicle position.
+  Vanilla still validates vehicle ownership, speed and collisions.
+- **Flight ability spoofing and invalid rotations:** a client cannot request
+  flight unless the server grants it. Rejection resends authorized abilities.
+  Non-finite player rotations and pitch outside the normal camera range are
+  rejected; accumulated yaw beyond 360 degrees is allowed.
+
+**Attribute swapping is preserved.** Checks use current server-approved attributes
+and item components, including late mining-tool swaps, scythe/spear/custom attack
+ranges, attack speed, movement speed and gravity. The module does not rewrite
+damage, knockback, attributes or equipment. This requirement is also recorded in
+`AGENTS.md`.
+
+Movement exceptions cover server-granted flight, creative/spectator, elytra,
+vehicles, riptide, climbing, liquids, levitation, slow falling and low gravity.
+Teleporting, damage/knockback, ice and unusual surfaces receive grace periods.
+Player state is discarded on disconnect/server shutdown. New anti-cheat checks
+must continue to respect server-approved abilities and attribute swaps.
+
+Each group can be switched off independently using
+`/dodosmpplugin settings set <key> true`:
+
+```text
+anticheat_disable_fastbreak
+anticheat_disable_fastplace
+anticheat_disable_reach
+anticheat_disable_combat
+anticheat_disable_movement
+anticheat_disable_packets
+anticheat_disable_vertical
+anticheat_disable_interactions
+anticheat_disable_inventory
+anticheat_disable_vehicle
+anticheat_disable_abilities
+anticheat_disable_rotation
+```
+
+These settings all default to `false`. No server-side module can reliably identify
+every cheat: aim assistance, low-rate autoclicking, subtle movement changes and
+client-only visual modifications can look like legitimate play. Vanilla still
+validates collisions, permissions, item use and inventory transactions. The
+checks above enforce observable server rules; they do not prove which client
+software a player uses.
+
+Run `./gradlew runGameTest` or `./gradlew build` with Java 25. Anti-cheat regression
+tests run alongside anti-xray tests and cover fast mining/placement, block
+corrections, packet acknowledgements, NoFall, hover setbacks, toggles, monitor
+mode, creative exemptions and attribute/tool/component swapping.
+
+Run only the anti-cheat regression tests with:
+
+```bash
+./gradlew runGameTest -PgameTestFilter='dodosmp-plugin-tests:anti_cheat_tests_*'
+```
+
+The Step/HighJump subgroup also follows `anticheat_disable_movement`. Other new
+subgroups have independent switches. These are server input limits, not reliable
+identification of specific auto-inventory or combat clients.
+
+## Health indicators
+
+The `health_indicator` feature displays a color-coded health value above every
+living mob and player (`♥ current / maximum`). It uses vanilla server-created text
+display entities, so clients do not need this mod installed. Names, equipment,
+combat and other entity behavior are not changed. Indicators follow their entities,
+update within one tick, are never saved, and disappear when the owner dies or is
+unloaded.
+
+Health indicators follow anti-xray visibility: an indicator cannot reveal a mob
+whose entity is hidden from that player. Toggle the module at runtime with:
+
+```text
+/dodosmpplugin enable health_indicator
+/dodosmpplugin disable health_indicator
+```
 
 ## License
 

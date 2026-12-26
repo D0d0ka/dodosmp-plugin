@@ -44,6 +44,9 @@ fabricApi {
 
 loom.runs.named('gameTest') {
 	vmArg "-Dfabric-api.gametest.report-file=${layout.buildDirectory.file('test-results/gametest.xml').get().asFile.absolutePath}"
+	if (providers.gradleProperty('gameTestFilter').isPresent()) {
+		vmArg "-Dfabric-api.gametest.filter=${providers.gradleProperty('gameTestFilter').get()}"
+	}
 	if (providers.gradleProperty('antiXrayBenchmark').isPresent()) {
 		vmArg "-Ddodosmp.antixray.benchmark=${providers.gradleProperty('antiXrayBenchmark').get()}"
 		vmArg "-Ddodosmp.antixray.benchmark-dir=${layout.buildDirectory.dir('reports/antixray').get().asFile.absolutePath}"

@@ -11,12 +11,16 @@
 		"ScytheEnchantmentMixin",
 		"AntiXrayPacketMixin",
 		"AntiXrayWorldMixin",
-		"AntiXrayChunkSenderMixin",
 		"AntiXrayChunkDataAccessor",
 		"AntiXrayBlockEntityInfoAccessor",
 		"AntiXrayTrackedEntityMixin",
 		"AntiXrayTrackedEntityAccessor",
-		"AntiXrayChunkMapMixin"
+		"AntiXrayChunkMapMixin",
+		"AntiCheatGameModeMixin",
+		"AntiCheatPacketMixin",
+		"AntiCheatPlayerMixin",
+		"HealthIndicatorDisplayAccessor",
+		"HealthIndicatorTextDisplayAccessor"
 	],
 	"injectors": {
 		"defaultRequire": 1

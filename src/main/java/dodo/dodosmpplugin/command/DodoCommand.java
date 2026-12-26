@@ -11,7 +11,10 @@ import dodo.dodosmpplugin.feature.AntiXrayFeature;
 import net.minecraft.commands.CommandBuildContext;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
+import net.minecraft.commands.arguments.IdentifierArgument;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.server.commands.ReloadCommand;
 import net.minecraft.server.permissions.PermissionCheck;
 import net.minecraft.server.permissions.Permissions;
@@ -30,6 +33,21 @@ public class DodoCommand {
     static {
         KNOWN_SETTINGS.put("auto_reload", "Jooksutab /reload automaatselt, kui crafting feature'i toggledatakse");
         KNOWN_SETTINGS.put("join_message", "Mängijale liitumisel saadetav sõnum (tühi tekst lülitab välja)");
+        KNOWN_SETTINGS.put("anti_xray_block", "Dimensiooni peiteplokk: settings set anti_xray_block <dimension> <block>");
+        KNOWN_SETTINGS.put("anticheat_log_only", "Ainult logib rikkumisi, ei takista tegevusi");
+        KNOWN_SETTINGS.put("anticheat_alerts", "Saadab anticheat teavitused ka operaatoritele");
+        KNOWN_SETTINGS.put("anticheat_disable_fastbreak", "Lülitab kaevandamiskiiruse kontrolli välja");
+        KNOWN_SETTINGS.put("anticheat_disable_fastplace", "Lülitab plokkide paigutamiskiiruse kontrolli välja");
+        KNOWN_SETTINGS.put("anticheat_disable_reach", "Lülitab ulatuse ja läbi seina tegevuste kontrolli välja");
+        KNOWN_SETTINGS.put("anticheat_disable_combat", "Lülitab ründamissageduse kontrolli välja");
+        KNOWN_SETTINGS.put("anticheat_disable_movement", "Lülitab kiiruse, õhus hõljumise ja onGround kontrolli välja");
+        KNOWN_SETTINGS.put("anticheat_disable_packets", "Lülitab tegevuspakettide ja timer kontrolli välja");
+        KNOWN_SETTINGS.put("anticheat_disable_interactions", "Lülitab entity suhtluse ulatuse, seinte ja tabamispunktide kontrolli välja");
+        KNOWN_SETTINGS.put("anticheat_disable_inventory", "Lülitab vigaste inventory klikkide ja inventory spämmi kontrolli välja");
+        KNOWN_SETTINGS.put("anticheat_disable_vehicle", "Lülitab vigaste sõidukipakettide ja sõiduki timer kontrolli välja");
+        KNOWN_SETTINGS.put("anticheat_disable_abilities", "Lülitab lubamatu lendamisvõime taotluse kontrolli välja");
+        KNOWN_SETTINGS.put("anticheat_disable_rotation", "Lülitab võimatute pöördenurkade kontrolli välja");
+        KNOWN_SETTINGS.put("anticheat_disable_vertical", "Lülitab Step/HighJump kontrolli välja (allub ka movement lülitile)");
     }
 
     public static void register(CommandDispatcher<CommandSourceStack> dispatcher,
@@ -67,6 +85,18 @@ public class DodoCommand {
                                 })
                                 .executes(DodoCommand::executeRemoveRule))))
                     .then(Commands.literal("set")
+                        .then(Commands.literal("anti_xray_block")
+                            .then(Commands.argument("dimension", IdentifierArgument.id())
+                                .suggests((ctx, b) -> {
+                                    ctx.getSource().getServer().getAllLevels().forEach(level -> b.suggest(level.dimension().identifier().toString()));
+                                    return b.buildFuture();
+                                })
+                                .then(Commands.argument("block", IdentifierArgument.id())
+                                    .suggests((ctx, b) -> {
+                                        DodoConfig.defaultAntiXrayBlocks().values().forEach(b::suggest);
+                                        return b.buildFuture();
+                                    })
+                                    .executes(DodoCommand::executeAntiXrayBlock))))
                         .then(Commands.literal("join_message")
                             .then(Commands.argument("text", StringArgumentType.string())
                                 .executes(DodoCommand::executeJoinMessageSet)))
@@ -125,6 +155,10 @@ public class DodoCommand {
         DodoConfig config = DodoConfig.getInstance();
         StringBuilder sb = new StringBuilder("=== DodoSMP Settings ===\n");
         for (Map.Entry<String, String> entry : KNOWN_SETTINGS.entrySet()) {
+            if (entry.getKey().equals("anti_xray_block")) {
+                config.getAntiXrayBlocks().forEach((dimension, block) -> sb.append("anti_xray_block ").append(dimension).append(" = ").append(block).append("\n"));
+                continue;
+            }
             if (entry.getKey().equals("join_message")) {
                 sb.append("join_message = ").append(config.getJoinMessage().isEmpty()
                         ? "(empty)" : config.getJoinMessage())
@@ -149,7 +183,7 @@ public class DodoCommand {
         String key = StringArgumentType.getString(ctx, "key");
         boolean value = BoolArgumentType.getBool(ctx, "value");
 
-        if (!KNOWN_SETTINGS.containsKey(key) || key.equals("join_message")) {
+        if (!KNOWN_SETTINGS.containsKey(key) || key.equals("join_message") || key.equals("anti_xray_block")) {
             ctx.getSource().sendSystemMessage(Component.literal(
                 "Unknown setting: " + key + ". Use /dodosmpplugin settings list to see available settings."));
             return 0;
@@ -160,6 +194,20 @@ public class DodoCommand {
         config.save();
         ctx.getSource().sendSystemMessage(Component.literal(
             "Setting '" + key + "' set to " + value + "."));
+        return 1;
+    }
+
+    private static int executeAntiXrayBlock(CommandContext<CommandSourceStack> ctx) {
+        Identifier dimension = IdentifierArgument.getId(ctx, "dimension");
+        Identifier block = IdentifierArgument.getId(ctx, "block");
+        var type = block == null ? java.util.Optional.<net.minecraft.world.level.block.Block>empty() : BuiltInRegistries.BLOCK.getOptional(block);
+        if (dimension == null || type.isEmpty() || !type.get().defaultBlockState().isSolidRender() || type.get().defaultBlockState().hasBlockEntity()) {
+            ctx.getSource().sendFailure(Component.literal("Use a valid dimension ID and a full opaque block without block entity data."));
+            return 0;
+        }
+        DodoConfig.getInstance().setAntiXrayBlock(dimension.toString(), block.toString());
+        DodoConfig.getInstance().save();
+        ctx.getSource().sendSuccess(() -> Component.literal("Anti-xray: " + dimension + " -> " + block + ". Loaded chunks refresh automatically."), true);
         return 1;
     }
 

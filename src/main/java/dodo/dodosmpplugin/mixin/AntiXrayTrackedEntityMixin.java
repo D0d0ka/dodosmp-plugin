@@ -15,8 +15,7 @@ public abstract class AntiXrayTrackedEntityMixin {
     @ModifyExpressionValue(method = "updatePlayer", at = @At(value = "INVOKE",
             target = "Lnet/minecraft/world/entity/Entity;broadcastToPlayer(Lnet/minecraft/server/level/ServerPlayer;)Z"))
     private boolean dodo$hideOccludedEntity(boolean vanillaVisible, ServerPlayer player) {
-        // This runs AFTER vanilla's range test, instead of raycasting every
-        // entity in the loaded world even when it is far outside tracking range.
+        // Keep vanilla's range test and use the same cheap discovery map as blocks.
         return vanillaVisible && AntiXrayFeature.canSeeEntity(player, entity);
     }
 }

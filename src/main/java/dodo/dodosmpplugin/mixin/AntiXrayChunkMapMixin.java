@@ -21,8 +21,8 @@ public abstract class AntiXrayChunkMapMixin {
     @Inject(method = "tick()V", at = @At("HEAD"))
     private void dodo$refreshEntityVisibility(CallbackInfo ci) {
         boolean enabled = AntiXrayFeature.enabled();
-        // Recheck stationary entities in five staggered groups (up to 250 ms),
-        // rather than raycasting every entity/player pair every server tick.
+        // Newly discovered cave entities join tracking in staggered groups.
+        // Each check is only a surface/discovery-bit lookup, without raycasts.
         if (enabled || dodo$wasEnabled) {
             for (var entry : entityMap.int2ObjectEntrySet()) {
                 if (!enabled || Math.floorMod(entry.getIntKey(), 5) == Math.floorMod(level.getGameTime(), 5)) {

@@ -2,562 +2,348 @@ package dodo.dodosmpplugin.antixray;
 
 import com.mojang.authlib.GameProfile;
 import dodo.dodosmpplugin.DodoConfig;
-import dodo.dodosmpplugin.antixray.mixin.TrackingTestAccessor;
 import dodo.dodosmpplugin.feature.AntiXrayFeature;
+import dodo.dodosmpplugin.mixin.AntiXrayBlockEntityInfoAccessor;
 import dodo.dodosmpplugin.mixin.AntiXrayChunkDataAccessor;
-import dodo.dodosmpplugin.mixin.AntiXrayTrackedEntityAccessor;
 import io.netty.channel.ChannelFutureListener;
-import it.unimi.dsi.fastutil.shorts.ShortOpenHashSet;
 import net.fabricmc.fabric.api.gametest.v1.GameTest;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.SectionPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.SectionPos;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.PacketFlow;
 import net.minecraft.network.protocol.game.*;
-import net.minecraft.server.level.ChunkTrackingView;
 import net.minecraft.server.level.ClientInformation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.network.CommonListenerCookie;
 import net.minecraft.server.network.ServerGamePacketListenerImpl;
-import net.minecraft.server.network.PlayerChunkSender;
 import net.minecraft.world.entity.decoration.ArmorStand;
-import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.block.state.properties.BlockStateProperties;
-import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
-import net.minecraft.world.level.chunk.LevelChunk;
-import net.minecraft.world.level.chunk.LevelChunkSection;
-import net.minecraft.world.level.chunk.PalettedContainerFactory;
-import net.minecraft.world.waypoints.Waypoint;
+import net.minecraft.world.level.chunk.*;
+import net.minecraft.world.level.levelgen.Heightmap;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.BitSet;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.UUID;
-import java.util.BitSet;
 
 public final class AntiXrayTests {
-    @GameTest(maxTicks = 200)
-    public void openSkyBenchmark(GameTestHelper test) throws java.io.IOException {
-        String label = System.getProperty("dodosmp.antixray.benchmark");
-        if (label == null) {
-            test.succeed();
-            return;
-        }
-        ServerLevel level = test.getLevel();
-        BlockPos origin = test.absolutePos(BlockPos.ZERO).offset(512, 0, 512);
-        ChunkPos center = new ChunkPos(origin);
-        for (int dx = 0; dx <= 8; dx++) {
-            LevelChunk chunk = level.getChunk(center.x + dx, center.z);
-            for (int x = 0; x < 16; x++) for (int z = 0; z < 16; z++) {
-                level.setBlock(new BlockPos(chunk.getPos().getMinBlockX() + x, 63, chunk.getPos().getMinBlockZ() + z),
-                        Blocks.GRASS_BLOCK.defaultBlockState(), 2);
-            }
-        }
-        var observer = observer(level, new BlockPos(center.getMinBlockX() + 8, 68, center.getMinBlockZ() + 8));
+    @GameTest(maxTicks = 100)
+    public void wholeCameraSectionAndSealedFarCave(GameTestHelper test) {
+        Arena a = new Arena(test, 3, false);
+        Observer observer = observer(a.level, a.eye);
         var view = AntiXrayFeature.view(observer.player);
-        List<Double> chunkMs = new ArrayList<>();
-        for (int dx : new int[]{0, 2, 4, 8}) {
-            AntiXrayFeature.resetBudgets();
-            var original = chunkPacket(level, level.getChunk(center.x + dx, center.z));
-            long start = System.nanoTime();
-            test.assertTrue(view.filter(original) != null, "Chunk must be delivered safely");
-            chunkMs.add((System.nanoTime() - start) / 1_000_000.0);
-        }
-        long start = System.nanoTime();
-        double maxRefresh = 0;
-        for (int tick = 0; tick < 30; tick++) {
-            AntiXrayFeature.resetBudgets();
-            long begin = System.nanoTime();
-            view.prepareTick();
-            view.refresh(begin + 2_000_000);
-            maxRefresh = Math.max(maxRefresh, (System.nanoTime() - begin) / 1_000_000.0);
-        }
-        double refreshMs = (System.nanoTime() - start) / 1_000_000.0;
-        String json = "{\"chunkMs\":" + chunkMs + ",\"refresh30Ms\":" + refreshMs + ",\"maxRefreshMs\":" + maxRefresh + "}";
-        java.nio.file.Path directory = java.nio.file.Path.of(System.getProperty("dodosmp.antixray.benchmark-dir"));
-        java.nio.file.Files.createDirectories(directory);
-        java.nio.file.Files.writeString(directory.resolve(label + ".json"), json);
-        System.out.println("[AntiXrayBenchmark] " + label + " " + json);
-        test.succeed();
-    }
-
-    @GameTest
-    public void rayTraversal(GameTestHelper test) {
-        VisibilityRay.Occlusion empty = (x, y, z) -> false;
-        test.assertTrue(VisibilityRay.clear(.5, .5, .5, 6.5, .5, .5, empty), "Open axial ray");
-        test.assertFalse(VisibilityRay.clear(.5, .5, .5, 6.5, .5, .5, (x, y, z) -> x == 3), "Wall blocks ray");
-        test.assertFalse(VisibilityRay.clear(-.5, -2.5, -.5, -6.5, -2.5, -.5,
-                (x, y, z) -> x == -3), "Negative coordinates must floor correctly");
-        test.assertTrue(VisibilityRay.clear(.5, .5, .5, .8, .8, .8, (x, y, z) -> true), "Observer's own cell");
-        test.assertTrue(VisibilityRay.clear(.5, .5, .5, 2.5, .5, .5, (x, y, z) -> x == 0), "Target surface is visible");
-        test.assertFalse(VisibilityRay.clear(.5, .5, .5, 4.5, 4.5, .5,
-                (x, y, z) -> x == 1 && y == 0), "Diagonal corner cannot bypass a sealed wall");
-        test.assertTrue(VisibilityRay.clear(-16, 0, 0, -31.5, 0, 0, empty), "Exact negative chunk boundary terminates");
-        test.succeed();
-    }
-
-    @GameTest
-    public void heightLayers(GameTestHelper test) {
-        test.assertTrue(PlayerVisibility.cover(-64, -64).is(Blocks.BEDROCK), "Bottom bedrock");
-        test.assertTrue(PlayerVisibility.cover(-60, -64).is(Blocks.BEDROCK), "Five bedrock layers");
-        test.assertTrue(PlayerVisibility.cover(-59, -64).is(Blocks.DEEPSLATE), "Deepslate begins above bedrock");
-        test.assertTrue(PlayerVisibility.cover(-1, -64).is(Blocks.DEEPSLATE), "Negative Y deepslate");
-        test.assertTrue(PlayerVisibility.cover(0, -64).is(Blocks.STONE), "Stone begins at zero");
-        test.assertTrue(PlayerVisibility.cover(59, -64).is(Blocks.STONE), "Last stone layer");
-        test.assertTrue(PlayerVisibility.cover(60, -64).is(Blocks.DIRT), "Dirt begins at 60");
-        test.assertTrue(PlayerVisibility.cover(62, -64).is(Blocks.DIRT), "Last dirt layer");
-        test.assertTrue(PlayerVisibility.cover(63, -64).is(Blocks.GRASS_BLOCK), "Grass at sea level");
-        test.assertTrue(PlayerVisibility.cover(64, -64).isAir(), "Air above sea level");
-        test.assertTrue(PlayerVisibility.cover(0, 0).is(Blocks.BEDROCK), "Custom dimension minimum");
-        test.succeed();
-    }
-
-    @GameTest
-    public void rayWorkLimit(GameTestHelper test) {
-        VisibilityBudget budget = new VisibilityBudget();
-        budget.reset(1_000_000_000L, 64, 100);
-        test.assertTrue(budget.start(Long.MAX_VALUE), "Budget starts");
-        boolean stopped = false;
-        try {
-            VisibilityRay.clear(.5, .5, .5, 1_000_000.5, .5, .5, (x, y, z) -> { budget.visit(); return false; });
-        } catch (VisibilityBudget.Exhausted exhausted) {
-            stopped = true;
-        } finally { budget.finish(); }
-        test.assertTrue(stopped && budget.totalSteps() == 65, "Long ray stops at its voxel-work limit");
-        budget.reset(0, 100, 100);
-        test.assertFalse(budget.start(Long.MAX_VALUE), "Expired allowance cannot start more work");
-        test.succeed();
-    }
-
-    @GameTest
-    public void opaquePlaneNeedsCompleteCoverage(GameTestHelper test) {
-        Arena arena = new Arena(test);
-        var observer = observer(arena.level, arena.base.offset(1, 1, 3));
-        int x = (observer.player.blockPosition().getX() & ~15) + 48;
-        int z = observer.player.blockPosition().getZ() & ~15;
-        test.assertTrue(new PlayerVisibility(observer.player).sectionHidden(x, -32, z) == PlayerVisibility.Result.HIDDEN,
-                "Complete opaque plane can hide a whole distant section");
-        arena.open();
-        test.assertTrue(new PlayerVisibility(observer.player).sectionHidden(x, -32, z) == PlayerVisibility.Result.VISIBLE,
-                "Doorway prevents whole-section occlusion; individual cells still need visibility checks");
-        test.succeed();
-    }
-
-    @GameTest
-    public void stationaryEntityCache(GameTestHelper test) {
-        Arena arena = new Arena(test);
-        var observer = observer(arena.level, arena.base.offset(1, 1, 3));
-        var view = AntiXrayFeature.view(observer.player);
-        view.filter(chunkPacket(arena.level, arena.level.getChunkAt(arena.chest)));
-        List<ArmorStand> targets = new ArrayList<>();
-        for (int i = 0; i < 197; i++) {
-            var target = new ArmorStand(arena.level, arena.base.getX() + 5.5, arena.base.getY() + 1, arena.base.getZ() + 2.5);
-            targets.add(target);
-            test.assertFalse(view.canSeeEntity(target), "Hidden entity stays hidden");
-        }
-        long steps = AntiXrayFeature.entityBudget().totalSteps();
-        for (int repeat = 0; repeat < 20; repeat++) for (ArmorStand target : targets) view.canSeeEntity(target);
-        test.assertTrue(AntiXrayFeature.entityBudget().totalSteps() == steps, "197 unchanged entities reuse visibility proofs");
-        arena.level.setBlock(arena.ore, Blocks.GOLD_ORE.defaultBlockState(), 3);
-        for (ArmorStand target : targets) view.canSeeEntity(target);
-        test.assertTrue(AntiXrayFeature.entityBudget().totalSteps() == steps, "Changing opaque material does not invalidate entity sight");
-        targets.getFirst().setPos(arena.base.getX() + 1.5, arena.base.getY() + 1, arena.base.getZ() + 2.5);
-        test.assertTrue(view.canSeeEntity(targets.getFirst()), "Moving entity invalidates its cached result");
-        test.succeed();
-    }
-
-    @GameTest(maxTicks = 200)
-    public void lightPacketsNeverTraceRaysAndIdleStops(GameTestHelper test) {
-        Arena arena = new Arena(test);
-        var observer = observer(arena.level, arena.base.offset(1, 1, 3));
-        var view = AntiXrayFeature.view(observer.player);
-        LevelChunk chunk = arena.level.getChunkAt(arena.chest);
-        view.filter(chunkPacket(arena.level, chunk));
-        long steps = AntiXrayFeature.blockBudget().totalSteps();
-        for (int i = 0; i < 32; i++) {
-            test.assertTrue(view.filter(new ClientboundLightUpdatePacket(chunk.getPos(), arena.level.getLightEngine(), null, null)) != null,
-                    "Light update remains available");
-        }
-        test.assertTrue(AntiXrayFeature.blockBudget().totalSteps() == steps, "Light packet storm performs ZERO visibility rays");
-        for (int i = 0; i < 300 && view.hasPendingWork(); i++) {
-            grantTestWork(); view.prepareTick(); view.refresh(Long.MAX_VALUE);
-        }
-        test.assertFalse(view.hasPendingWork(), "Stable view finishes its pending work");
-        steps = AntiXrayFeature.blockBudget().totalSteps();
-        for (int i = 0; i < 30; i++) { grantTestWork(); view.prepareTick(); view.refresh(Long.MAX_VALUE); }
-        test.assertTrue(AntiXrayFeature.blockBudget().totalSteps() == steps, "Idle view does no repeated block scans");
-        test.succeed();
-    }
-
-    @GameTest(maxTicks = 200)
-    public void exhaustedWorkHidesAndResumes(GameTestHelper test) {
-        Arena arena = new Arena(test);
-        var observer = observer(arena.level, arena.base.offset(4, 1, 1));
-        var view = AntiXrayFeature.view(observer.player);
-        AntiXrayFeature.blockBudget().reset(0, 0, 0);
-        var initial = (ClientboundLevelChunkWithLightPacket) view.filter(chunkPacket(arena.level, arena.level.getChunkAt(arena.chest)));
-        test.assertTrue(read(arena.level, initial, arena.chest).is(Blocks.DEEPSLATE), "No allowance sends safe cover, never raw data");
-        for (int i = 0; i < 300 && !hasState(observer.connection.packets, arena.chest, Blocks.CHEST.defaultBlockState()); i++) {
-            AntiXrayFeature.blockBudget().reset(1_000_000_000L, 1_000, 128);
-            long steps = AntiXrayFeature.blockBudget().totalSteps(), cells = AntiXrayFeature.blockBudget().totalCells();
-            view.prepareTick(); view.refresh(Long.MAX_VALUE);
-            test.assertTrue(AntiXrayFeature.blockBudget().totalSteps() - steps <= 1_001, "Resumed work respects global ray limit");
-            test.assertTrue(AntiXrayFeature.blockBudget().totalCells() - cells <= 128, "Resumed work respects cell limit");
-        }
-        test.assertTrue(hasState(observer.connection.packets, arena.chest, Blocks.CHEST.defaultBlockState()),
-                "A deferred visible chest is eventually restored instead of restarting the whole scan");
-        grantTestWork();
+        ClientboundLevelChunkWithLightPacket root = register(a, view, 0), far = register(a, view, 2);
+        register(a, view, 1);
+        test.assertTrue(read(a.level, root, a.pocket).isAir(), "Even an isolated pocket in the camera's 16-cube is sent atomically");
+        test.assertTrue(read(a.level, far, a.chest).is(Blocks.STONE), "A far sealed section remains covered");
+        test.assertFalse(hasTag(far, a.chest), "Hidden chest NBT is absent");
+        LevelChunkSection section = readSection(a.level, far, a.level.getSectionIndex(82));
+        test.assertFalse(section.getStates().maybeHas(state -> state.is(Blocks.CHEST) || state.is(Blocks.DIAMOND_ORE)), "Cover palette has no hidden IDs");
+        drain(view);
+        test.assertFalse(view.shown(a.chest), "An entire solid middle section stops the visibility graph");
+        a.openMiddle(); drain(view);
+        test.assertTrue(view.shown(a.chest), "A tunnel connects and opens the complete far section");
+        var published = lastChunk(observer, a.parts[2].getPos());
+        test.assertTrue(published != null && read(a.level, published, a.chest).is(Blocks.CHEST), "Complete chunk palettes restore the chest");
+        test.assertTrue(hasTag(published, a.chest), "Chest NBT accompanies the atomic reveal");
+        test.assertTrue(observer.connection.packets.stream().noneMatch(ClientboundSectionBlocksUpdatePacket.class::isInstance), "Discovery does not stream per-layer block updates");
         test.succeed();
     }
 
     @GameTest(maxTicks = 100)
-    public void doorsWindowsAndChunkBatches(GameTestHelper test) {
-        Arena arena = new Arena(test);
-        var observer = observer(arena.level, arena.base.offset(1, 1, 3));
-        BlockPos door = arena.base.offset(3, 1, 3);
-        BlockState lower = Blocks.OAK_DOOR.defaultBlockState()
-                .setValue(BlockStateProperties.HORIZONTAL_FACING, Direction.EAST);
-        arena.level.setBlock(door, lower, 3);
-        arena.level.setBlock(door.above(), lower.setValue(BlockStateProperties.DOUBLE_BLOCK_HALF, DoubleBlockHalf.UPPER), 3);
-        test.assertFalse(new PlayerVisibility(observer.player).block(arena.chest.getX(), arena.chest.getY(), arena.chest.getZ()),
-                "Closed opaque door conceals chest");
-        arena.level.setBlock(door, lower.setValue(BlockStateProperties.OPEN, true), 3);
-        arena.level.setBlock(door.above(), lower.setValue(BlockStateProperties.DOUBLE_BLOCK_HALF, DoubleBlockHalf.UPPER)
-                .setValue(BlockStateProperties.OPEN, true), 3);
-        test.assertTrue(new PlayerVisibility(observer.player).block(arena.chest.getX(), arena.chest.getY(), arena.chest.getZ()),
-                "Open door reveals chest");
-        arena.level.setBlock(door, Blocks.GLASS.defaultBlockState(), 3);
-        arena.level.setBlock(door.above(), Blocks.GLASS.defaultBlockState(), 3);
-        test.assertTrue(new PlayerVisibility(observer.player).block(arena.chest.getX(), arena.chest.getY(), arena.chest.getZ()),
-                "Transparent window reveals chest");
-        var sender = new PlayerChunkSender(false);
-        ChunkPos center = observer.player.chunkPosition();
-        for (int dx = 0; dx < 4; dx++) sender.markChunkPendingToSend(arena.level.getChunk(center.x + dx, center.z));
-        sender.sendNextChunks(observer.player);
-        long count = observer.connection.packets.stream().filter(ClientboundLevelChunkWithLightPacket.class::isInstance).count();
-        test.assertTrue(count > 0 && count <= 1, "Chunk batches limit synchronous masking work");
-        test.succeed();
-    }
-
-    @GameTest(maxTicks = 100)
-    public void chunkPrivacyAndPlayerIsolation(GameTestHelper test) {
-        Arena arena = new Arena(test);
-        var a = observer(arena.level, arena.base.offset(1, 1, 3));
-        var b = observer(arena.level, arena.base.offset(4, 1, 1));
-        LevelChunk chunk = arena.level.getChunkAt(arena.chest);
-        var original = chunkPacket(arena.level, chunk);
-        long start = System.nanoTime();
-        var hidden = (ClientboundLevelChunkWithLightPacket) AntiXrayFeature.filter(a.player, original);
-        grantTestWork();
-        var visible = (ClientboundLevelChunkWithLightPacket) AntiXrayFeature.filter(b.player, original);
-        System.out.println("[AntiXrayTests] Two player chunk masks: " + (System.nanoTime() - start) / 1_000_000 + " ms");
-        test.assertTrue(read(arena.level, hidden, arena.chest).is(Blocks.DEEPSLATE), "Hidden chest is cover");
-        test.assertTrue(read(arena.level, hidden, arena.air).is(Blocks.DEEPSLATE), "Hidden room air is filled");
-        test.assertTrue(read(arena.level, hidden, arena.ore).is(Blocks.DEEPSLATE), "Hidden ore is cover");
-        test.assertTrue(read(arena.level, visible, arena.chest).is(Blocks.CHEST), "Other observer sees real chest");
-        test.assertTrue(read(arena.level, original, arena.chest).is(Blocks.CHEST), "Shared original packet is untouched");
-        test.assertTrue(arena.level.getBlockState(arena.ore).is(Blocks.DIAMOND_ORE), "Real world is untouched");
-        test.assertTrue(tags(hidden).isEmpty(), "Hidden block entity NBT is absent");
-        test.assertFalse(tags(visible).isEmpty(), "Visible block entity NBT is retained");
-        var section = readSection(arena.level, hidden, arena.level.getSectionIndex(arena.ore.getY()));
-        test.assertFalse(section.getStates().maybeHas(state -> state.is(Blocks.DIAMOND_ORE) || state.is(Blocks.CHEST)),
-                "Hidden states must also be absent from the serialized palette");
-        BlockPos room = arena.base.offset(1, 2, 3);
-        LevelChunk roomChunk = arena.level.getChunkAt(room);
-        grantTestWork();
-        var roomPacket = roomChunk.getPos().equals(chunk.getPos()) ? hidden
-                : (ClientboundLevelChunkWithLightPacket) AntiXrayFeature.filter(a.player, chunkPacket(arena.level, roomChunk));
-        test.assertTrue(read(arena.level, roomPacket, room).isAir(), "Observer's room remains air");
-        test.succeed();
-    }
-
-    @GameTest(maxTicks = 100)
-    public void updatesBundlesAndMiningReveal(GameTestHelper test) {
-        Arena arena = new Arena(test);
-        var observer = observer(arena.level, arena.base.offset(1, 1, 3));
+    public void elytraSizedCavernPrefetchesBeyond32Blocks(GameTestHelper test) {
+        Arena a = new Arena(test, 8, true);
+        Observer observer = observer(a.level, a.eye);
         var view = AntiXrayFeature.view(observer.player);
-        view.filter(chunkPacket(arena.level, arena.level.getChunkAt(arena.chest)));
-        var original = new ClientboundBlockUpdatePacket(arena.chest, Blocks.CHEST.defaultBlockState());
-        // Use the real packet listener to test the send interception as well.
-        observer.player.connection.send(original);
-        var hidden = (ClientboundBlockUpdatePacket) observer.connection.packets.getLast();
-        test.assertTrue(hidden.getBlockState().is(Blocks.DEEPSLATE), "Single block update stays masked");
-        test.assertTrue(original.getBlockState().is(Blocks.CHEST), "Original block packet untouched");
-        var section = SectionPos.of(arena.ore);
-        var changed = new ShortOpenHashSet();
-        changed.add(SectionPos.sectionRelativePos(arena.ore));
-        var multi = new ClientboundSectionBlocksUpdatePacket(section, changed,
-                arena.level.getChunkAt(arena.ore).getSection(arena.level.getSectionIndex(arena.ore.getY())));
-        LevelChunk oreChunk = arena.level.getChunkAt(arena.ore);
-        if (!oreChunk.getPos().equals(arena.level.getChunkAt(arena.chest).getPos())) {
-            test.assertTrue(view.filter(multi) == null, "Unreceived chunks cannot disclose section changes");
-            view.filter(chunkPacket(arena.level, oreChunk));
-        }
-        var maskedMulti = (ClientboundSectionBlocksUpdatePacket) view.filter(multi);
-        maskedMulti.runUpdates((pos, state) -> test.assertTrue(state.is(Blocks.DEEPSLATE), "Multi update stays masked"));
-        var chestTag = ClientboundBlockEntityDataPacket.create(arena.level.getBlockEntity(arena.chest));
-        test.assertTrue(view.filter(chestTag) == null, "Hidden block entity update is dropped");
-        var bundle = new ClientboundBundlePacket(List.of(original, chestTag));
-        var maskedBundle = (ClientboundBundlePacket) view.filter(bundle);
-        int size = 0;
-        for (var child : maskedBundle.subPackets()) {
-            size++;
-            test.assertTrue(child instanceof ClientboundBlockUpdatePacket update && update.getBlockState().is(Blocks.DEEPSLATE),
-                    "Bundled update cannot bypass masking");
-        }
-        test.assertTrue(size == 1, "Hidden NBT is removed from bundle");
-        arena.open();
-        observer.connection.packets.clear();
-        for (int i = 0; i < 80; i++) {
-            grantTestWork();
-            view.prepareTick();
-            view.refresh(System.nanoTime() + 1_000_000_000L);
-        }
-        test.assertTrue(hasState(observer.connection.packets, arena.chest, Blocks.CHEST.defaultBlockState()),
-                "Mining a doorway reveals the real chest through a section update");
-        test.assertTrue(observer.connection.packets.stream().anyMatch(ClientboundBlockEntityDataPacket.class::isInstance),
-                "Revealing sends the block entity NBT again");
-        arena.close();
-        observer.connection.packets.clear();
-        for (int i = 0; i < 80; i++) {
-            grantTestWork();
-            view.prepareTick();
-            view.refresh(System.nanoTime() + 1_000_000_000L);
-        }
-        test.assertTrue(hasState(observer.connection.packets, arena.chest, Blocks.DEEPSLATE.defaultBlockState()),
-                "Closing the doorway masks previously visible blocks again");
-        test.succeed();
-    }
-
-    @GameTest(maxTicks = 100)
-    public void entityTrackingAndToggle(GameTestHelper test) {
-        Arena arena = new Arena(test);
-        var observer = observer(arena.level, arena.base.offset(1, 1, 3));
-        observer.player.setChunkTrackingView(ChunkTrackingView.of(new ChunkPos(arena.chest), 4));
-        ArmorStand stand = new ArmorStand(arena.level, arena.base.getX() + 5.5, arena.base.getY() + 1, arena.base.getZ() + 2.5);
-        stand.setNoGravity(true);
-        arena.level.addFreshEntity(stand);
-        Object tracker = ((TrackingTestAccessor) arena.level.getChunkSource().chunkMap).dodo$entities().get(stand.getId());
-        test.assertTrue(tracker != null, "Entity tracker exists");
-        var access = (AntiXrayTrackedEntityAccessor) tracker;
-        access.dodo$updatePlayers(List.of(observer.player));
-        test.assertFalse(hasSpawn(observer.connection.packets, stand.getId()), "Hidden entity is never spawned on client");
-        arena.open();
-        access.dodo$updatePlayers(List.of(observer.player));
-        test.assertTrue(hasSpawn(observer.connection.packets, stand.getId()), "Visible entity is paired automatically");
-        observer.connection.packets.clear();
-        arena.close();
-        access.dodo$updatePlayers(List.of(observer.player));
-        test.assertTrue(observer.connection.packets.stream().anyMatch(ClientboundRemoveEntitiesPacket.class::isInstance),
-                "Occluded entity is removed from client tracking");
-        try {
-            DodoConfig.getInstance().setEnabled(AntiXrayFeature.ID, false);
-            observer.connection.packets.clear();
-            access.dodo$updatePlayers(List.of(observer.player));
-            test.assertTrue(hasSpawn(observer.connection.packets, stand.getId()), "Disable restores vanilla tracking");
-            var original = chunkPacket(arena.level, arena.level.getChunkAt(arena.chest));
-            test.assertTrue(AntiXrayFeature.filter(observer.player, original) == original, "Disabled chunks pass unchanged");
-        } finally {
-            DodoConfig.getInstance().setEnabled(AntiXrayFeature.ID, true);
-            stand.discard();
-        }
-        test.succeed();
-    }
-
-    @GameTest(maxTicks = 100)
-    public void forgetAndRefreshToggle(GameTestHelper test) {
-        Arena arena = new Arena(test);
-        var observer = observer(arena.level, arena.base.offset(1, 1, 3));
-        var view = AntiXrayFeature.view(observer.player);
-        LevelChunk chunk = arena.level.getChunkAt(arena.chest);
-        view.filter(chunkPacket(arena.level, chunk));
-        try {
-            DodoConfig.getInstance().setEnabled(AntiXrayFeature.ID, false);
-            view.prepareTick();
-            view.refresh(System.nanoTime() + 1_000_000_000L);
-            var unmasked = (ClientboundLevelChunkWithLightPacket) observer.connection.packets.getLast();
-            test.assertTrue(read(arena.level, unmasked, arena.chest).is(Blocks.CHEST), "Disable resends received chunks");
-            DodoConfig.getInstance().setEnabled(AntiXrayFeature.ID, true);
-            view.prepareTick();
-            view.refresh(System.nanoTime() + 1_000_000_000L);
-            var masked = (ClientboundLevelChunkWithLightPacket) observer.connection.packets.getLast();
-            test.assertTrue(read(arena.level, masked, arena.chest).is(Blocks.DEEPSLATE), "Enable masks received chunks again");
-            var forget = new ClientboundForgetLevelChunkPacket(chunk.getPos());
-            test.assertTrue(view.filter(forget) == forget, "Unload is passed through");
-            test.assertTrue(view.filter(new ClientboundBlockUpdatePacket(arena.chest, Blocks.CHEST.defaultBlockState())) == null,
-                    "Updates for forgotten chunks cannot disclose data");
-        } finally {
-            DodoConfig.getInstance().setEnabled(AntiXrayFeature.ID, true);
-        }
-        test.succeed();
-    }
-
-    @GameTest(maxTicks = 100)
-    public void lightAndVisualEventPrivacy(GameTestHelper test) {
-        Arena arena = new Arena(test);
-        var observer = observer(arena.level, arena.base.offset(1, 1, 3));
-        BlockPos visibleTorch = arena.base.offset(1, 1, 2);
-        BlockPos hiddenTorch = arena.base.offset(5, 1, 1);
-        arena.level.setBlock(visibleTorch, Blocks.TORCH.defaultBlockState(), 3);
-        arena.level.setBlock(hiddenTorch, Blocks.TORCH.defaultBlockState(), 3);
-        test.succeedWhen(() -> {
-            grantTestWork();
-            var view = AntiXrayFeature.view(observer.player);
-            LevelChunk chunk = arena.level.getChunkAt(hiddenTorch);
-            LevelChunk visibleChunk = arena.level.getChunkAt(visibleTorch);
-            view.filter(chunkPacket(arena.level, visibleChunk));
-            var maskedChunk = (ClientboundLevelChunkWithLightPacket) view.filter(chunkPacket(arena.level, chunk));
-            var original = new ClientboundLightUpdatePacket(chunk.getPos(), arena.level.getLightEngine(), null, null);
-            var masked = (ClientboundLightUpdatePacket) view.filter(original);
-            var originalVisible = new ClientboundLightUpdatePacket(visibleChunk.getPos(), arena.level.getLightEngine(), null, null);
-            var maskedVisible = (ClientboundLightUpdatePacket) view.filter(originalVisible);
-            test.assertTrue(blockLight(arena.level, original.getLightData(), hiddenTorch) > 0, "Test torch actually emits light");
-            test.assertTrue(blockLight(arena.level, masked.getLightData(), hiddenTorch) == 0, "Hidden light source is concealed");
-            test.assertTrue(blockLight(arena.level, maskedVisible.getLightData(), visibleTorch)
-                    == blockLight(arena.level, originalVisible.getLightData(), visibleTorch), "Visible torch light is preserved");
-            test.assertTrue(blockLight(arena.level, maskedChunk.getLightData(), hiddenTorch) == 0, "Initial chunk light is concealed too");
-            BitSet sections = (BitSet) masked.getLightData().getBlockYMask().clone();
-            sections.or(masked.getLightData().getEmptyBlockYMask());
-            test.assertTrue(sections.cardinality() == arena.level.getSectionsCount() + 2,
-                    "Section presence must not disclose hidden light sources");
-            test.assertTrue(view.filter(new ClientboundLevelEventPacket(2001, arena.ore, 1, false)) == null,
-                    "Hidden block break particles cannot disclose block IDs");
-            test.assertTrue(view.filter(new ClientboundBlockEventPacket(arena.chest, Blocks.CHEST, 1, 1)) == null,
-                    "Hidden chest animations are suppressed");
-            test.succeed();
-        });
-    }
-
-    @GameTest(maxTicks = 100)
-    public void locatorBarPrivacy(GameTestHelper test) {
-        Arena arena = new Arena(test);
-        var observer = observer(arena.level, arena.base.offset(1, 1, 3));
-        var view = AntiXrayFeature.view(observer.player);
-        ArmorStand stand = new ArmorStand(arena.level, arena.base.getX() + 5.5, arena.base.getY() + 1, arena.base.getZ() + 2.5);
-        stand.setNoGravity(true);
-        arena.level.addFreshEntity(stand);
-        var waypoint = ClientboundTrackedWaypointPacket.addWaypointPosition(stand.getUUID(), Waypoint.Icon.NULL, stand.blockPosition());
-        test.assertTrue(view.filter(waypoint) == null, "Locator bar must not disclose a hidden entity's coordinates");
-        arena.open();
+        for (int i = 0; i < a.parts.length; i++) register(a, view, i);
+        BlockPos distant = new BlockPos(a.parts[7].getPos().getMinBlockX() + 8, 94, a.z + 8);
+        test.assertFalse(view.shown(distant), "Far cave starts hidden");
+        for (int tick = 0; tick < 4; tick++) step(view, 64);
+        test.assertTrue(view.shown(distant), "Connected cave over 100 blocks away is prefetched before flying there");
+        var packet = lastChunk(observer, a.parts[7].getPos());
+        var section = readSection(a.level, packet, a.level.getSectionIndex(80));
+        for (int cell = 0; cell < 4096; cell++) test.assertTrue(section.getBlockState(cell & 15, cell >> 8, (cell >> 4) & 15).isAir(), "All 4096 cave cells arrive together");
+        observer.player.setPos(a.parts[6].getPos().getMinBlockX() + 8.5, 82, a.z + 8.5);
         view.prepareTick();
-        test.assertTrue(observer.connection.packets.getLast() instanceof ClientboundTrackedWaypointPacket track
-                && ((Enum<?>) track.operation()).name().equals("TRACK"), "Visible waypoint is restored");
-        arena.close();
-        view.prepareTick();
-        test.assertTrue(observer.connection.packets.getLast() instanceof ClientboundTrackedWaypointPacket remove
-                && ((Enum<?>) remove.operation()).name().equals("UNTRACK"), "Previously visible waypoint is removed behind wall");
+        test.assertTrue(view.shown(observer.player.blockPosition()), "Flight into the prefetched cave encounters no fake stone cube");
+        test.succeed();
+    }
+
+    @GameTest(maxTicks = 100)
+    public void mountainMouthOpensWithoutApproaching(GameTestHelper test) {
+        Arena a = new Arena(test, 8, false);
+        LevelChunk mouthChunk = a.parts[6];
+        mouthChunk.getSections()[a.level.getSectionIndex(160)] = new LevelChunkSection(a.factory);
+        BlockPos mouth = new BlockPos(mouthChunk.getPos().getMinBlockX() + 8, Arena.SUMMIT, a.z + 8);
+        a.level.setBlock(mouth, Blocks.AIR.defaultBlockState(), 2);
+        Heightmap.primeHeightmaps(mouthChunk, EnumSet.allOf(Heightmap.Types.class)); SurfaceProfiles.clear();
+        Observer observer = observer(a.level, new BlockPos(a.x + 8, 177, a.z + 8));
+        var view = AntiXrayFeature.view(observer.player);
+        for (int i = 0; i < 8; i++) register(a, view, i);
+        BlockPos interior = new BlockPos(mouthChunk.getPos().getMinBlockX() + 13, 165, a.z + 13);
+        test.assertFalse(view.shown(interior), "Deep interior is initially masked");
+        drain(view);
+        test.assertTrue(observer.player.blockPosition().distSqr(interior) > 80 * 80, "Observer did not approach the mountain");
+        test.assertTrue(view.shown(interior), "Sky-connected section visibility discovers a distant cave entrance");
+        test.succeed();
+    }
+
+    @GameTest(maxTicks = 100)
+    public void frozenLakeKeepsItsWater(GameTestHelper test) {
+        Arena a = new Arena(test, 3, false);
+        LevelChunk lake = a.parts[2];
+        for (int x = 5; x <= 11; x++) for (int z = 5; z <= 11; z++) {
+            for (int y = 170; y < 176; y++) a.level.setBlock(new BlockPos(lake.getPos().getMinBlockX() + x, y, a.z + z), Blocks.WATER.defaultBlockState(), 2);
+            a.level.setBlock(new BlockPos(lake.getPos().getMinBlockX() + x, 176, a.z + z), Blocks.ICE.defaultBlockState(), 2);
+        }
+        SurfaceProfiles.clear();
+        Observer observer = observer(a.level, new BlockPos(a.x + 8, 178, a.z + 8));
+        var view = AntiXrayFeature.view(observer.player); register(a, view, 0);
+        var packet = register(a, view, 2);
+        BlockPos water = new BlockPos(lake.getPos().getMinBlockX() + 8, 173, a.z + 8);
+        test.assertTrue(read(a.level, packet, water).is(Blocks.WATER), "Water below floating ice is not replaced");
+        test.assertTrue(read(a.level, packet, water.above(3)).is(Blocks.ICE), "The ice itself remains real");
+        test.assertTrue(read(a.level, packet, water.below(10)).is(Blocks.STONE), "Solid terrain below the lake remains concealed");
+        test.succeed();
+    }
+
+    @GameTest(maxTicks = 100)
+    public void materialsPerDimensionAndAdminCommand(GameTestHelper test) throws Exception {
+        var config = DodoConfig.getInstance();
+        test.assertTrue(DodoConfig.defaultAntiXrayBlocks().get("minecraft:the_nether").equals("minecraft:netherrack"), "Nether default is netherrack");
+        test.assertTrue(DodoConfig.defaultAntiXrayBlocks().get("minecraft:the_end").equals("minecraft:end_stone"), "End default is end stone");
+        String old = config.getAntiXrayBlock("minecraft:overworld");
+        String nether = config.getAntiXrayBlock("minecraft:the_nether"), end = config.getAntiXrayBlock("minecraft:the_end");
         try {
-            DodoConfig.getInstance().setEnabled(AntiXrayFeature.ID, false);
-            view.prepareTick();
-            test.assertTrue(observer.connection.packets.getLast() instanceof ClientboundTrackedWaypointPacket track
-                    && ((Enum<?>) track.operation()).name().equals("TRACK"), "Disable restores vanilla locator bar");
+            config.setAntiXrayBlock("minecraft:the_nether", "minecraft:netherrack"); config.setAntiXrayBlock("minecraft:the_end", "minecraft:end_stone");
+            test.assertTrue(new ClientWorldView(observer(test.getLevel().getServer().getLevel(Level.NETHER), BlockPos.ZERO).player).coverBlock().is(Blocks.NETHERRACK), "Actual Nether view uses netherrack");
+            test.assertTrue(new ClientWorldView(observer(test.getLevel().getServer().getLevel(Level.END), BlockPos.ZERO).player).coverBlock().is(Blocks.END_STONE), "Actual End view uses end stone");
+            var server = test.getLevel().getServer();
+            int result = server.getCommands().getDispatcher().execute("dodosmpplugin settings set anti_xray_block minecraft:overworld minecraft:deepslate", server.createCommandSourceStack());
+            test.assertTrue(result == 1 && config.getAntiXrayBlock("minecraft:overworld").equals("minecraft:deepslate"), "Namespaced command IDs are parsed and saved");
+            Arena a = new Arena(test, 3, false);
+            Observer observer = observer(a.level, a.eye); var view = AntiXrayFeature.view(observer.player);
+            register(a, view, 0); var masked = register(a, view, 2);
+            test.assertTrue(read(a.level, masked, a.chest).is(Blocks.DEEPSLATE), "Configured cover appears in hidden packets");
+            config.setAntiXrayBlock("minecraft:overworld", "minecraft:netherrack"); step(view, 64);
+            test.assertTrue(view.coverBlock().is(Blocks.NETHERRACK), "Material changes apply to connected players without restart");
+            var changed = lastChunk(observer, a.parts[2].getPos());
+            test.assertTrue(changed != null && read(a.level, changed, a.chest).is(Blocks.NETHERRACK), "Loaded hidden chunks refresh to the new material");
+            result = server.getCommands().getDispatcher().execute("dodosmpplugin settings set anti_xray_block minecraft:overworld minecraft:air", server.createCommandSourceStack());
+            test.assertTrue(result == 0 && config.getAntiXrayBlock("minecraft:overworld").equals("minecraft:netherrack"), "Invalid transparent cover does not change settings");
         } finally {
-            DodoConfig.getInstance().setEnabled(AntiXrayFeature.ID, true);
-            stand.discard();
+            config.setAntiXrayBlock("minecraft:overworld", old); config.setAntiXrayBlock("minecraft:the_nether", nether); config.setAntiXrayBlock("minecraft:the_end", end); config.save();
         }
         test.succeed();
     }
 
+    @GameTest(maxTicks = 100)
+    public void endIslandDoesNotFillTheVoid(GameTestHelper test) {
+        ServerLevel end = test.getLevel().getServer().getLevel(Level.END);
+        LevelChunk island = new LevelChunk(end, new ChunkPos(0, 0));
+        var factory = PalettedContainerFactory.create(end.registryAccess());
+        for (int y = 48; y < 96; y += 16) island.getSections()[end.getSectionIndex(y)] = new LevelChunkSection(
+                new PalettedContainer<>(Blocks.END_STONE.defaultBlockState(), factory.blockStatesStrategy()), factory.createForBiomes());
+        Heightmap.primeHeightmaps(island, EnumSet.allOf(Heightmap.Types.class));
+        var mask = SurfaceProfiles.create(end, island);
+        test.assertFalse(mask.contains(8, 30, 8), "Void below floating End islands remains air");
+        test.assertFalse(mask.contains(8, 48, 8), "Visible island underside is preserved");
+        test.assertTrue(mask.contains(8, 64, 8), "End island interiors can still be hidden");
+        test.assertFalse(mask.contains(8, 95, 8), "Island summit is real");
+        test.succeed();
+    }
+
+    @GameTest(maxTicks = 100)
+    public void lightAndBlockDataFollowWholeSections(GameTestHelper test) {
+        Arena a = new Arena(test, 3, false);
+        Observer observer = observer(a.level, a.eye); var view = AntiXrayFeature.view(observer.player);
+        registerAll(a, view);
+        var source = uniformLight(a, 2, 11);
+        var masked = (ClientboundLightUpdatePacket) view.filter(source);
+        test.assertTrue(light(a.level, masked.getLightData(), a.chest) == 0, "Unseen cave lights are concealed");
+        BlockPos summit = new BlockPos(a.parts[2].getPos().getMinBlockX() + 8, 178, a.z + 8);
+        test.assertTrue(light(a.level, masked.getLightData(), summit) == 11, "Surface light is unchanged");
+        test.assertTrue(light(a.level, source.getLightData(), a.chest) == 11, "Original arrays remain unchanged");
+        var block = new ClientboundBlockUpdatePacket(a.chest, Blocks.CHEST.defaultBlockState());
+        observer.player.connection.send(block);
+        test.assertTrue(observer.connection.packets.getLast() instanceof ClientboundBlockUpdatePacket hidden && hidden.getBlockState().is(Blocks.STONE), "Send hook hides unseen block changes");
+        a.openMiddle(); drain(view);
+        var revealed = (ClientboundLightUpdatePacket) view.filter(source);
+        test.assertTrue(light(a.level, revealed.getLightData(), a.chest) == 11, "Complete discovered section gets its real light");
+        long nodes = AntiXrayFeature.discoveryBudget().totalNodes();
+        for (int i = 0; i < 32; i++) view.filter(source);
+        test.assertTrue(AntiXrayFeature.discoveryBudget().totalNodes() == nodes, "Light packet storm does not perform discovery");
+        ArmorStand mob = new ArmorStand(a.level, a.chest.getX() + .5, 82, a.chest.getZ() + .5);
+        test.assertTrue(view.canSeeEntity(mob), "Entities use the published section map");
+        test.succeed();
+    }
+
+    @GameTest(maxTicks = 100)
+    public void sectionBudgetAndIdle(GameTestHelper test) {
+        Arena a = new Arena(test, 8, true); Observer observer = observer(a.level, a.eye);
+        var view = AntiXrayFeature.view(observer.player); registerAll(a, view);
+        BlockPos far = new BlockPos(a.parts[7].getPos().getMinBlockX() + 8, 82, a.z + 8);
+        AntiXrayFeature.discoveryBudget().reset(0, 0); view.prepareTick(); view.refresh(Long.MAX_VALUE);
+        test.assertFalse(view.shown(far), "Exhausted discovery never sends unknown sections");
+        for (int i = 0; i < 100 && view.hasPendingWork(); i++) {
+            long before = AntiXrayFeature.discoveryBudget().totalNodes(); step(view, 3);
+            test.assertTrue(AntiXrayFeature.discoveryBudget().totalNodes() - before <= 3, "Limit counts whole sections, not block rows");
+        }
+        test.assertTrue(view.shown(far), "Budgeted graph finishes the far cave");
+        drain(view);
+        long before = AntiXrayFeature.discoveryBudget().totalNodes();
+        for (int i = 0; i < 30; i++) step(view, 64);
+        test.assertTrue(AntiXrayFeature.discoveryBudget().totalNodes() == before, "Stationary views do not rescan");
+        test.succeed();
+    }
+
+    @GameTest(maxTicks = 100)
+    public void connectivityCacheAndSurfaceEdits(GameTestHelper test) {
+        ServerLevel level = test.getLevel(); var factory = PalettedContainerFactory.create(level.registryAccess());
+        var section = new LevelChunkSection(new PalettedContainer<>(Blocks.STONE.defaultBlockState(), factory.blockStatesStrategy()), factory.createForBiomes());
+        for (int x = 0; x < 16; x++) section.setBlockState(x, 8, 8, Blocks.AIR.defaultBlockState());
+        SectionPos pos = SectionPos.of(0, 0, 0);
+        var first = SectionVisibility.get(level, pos, section);
+        test.assertTrue((first.fromFace(Direction.WEST.ordinal()) & (1 << Direction.EAST.ordinal())) != 0, "Air tunnel connects opposite faces");
+        long builds = SectionVisibility.mixedBuilds();
+        test.assertTrue(SectionVisibility.get(level, pos, section) == first && SectionVisibility.mixedBuilds() == builds, "Mixed connectivity is shared and cached");
+        section.setBlockState(7, 8, 8, Blocks.STONE.defaultBlockState()); SectionVisibility.changed(level, pos.asLong());
+        test.assertTrue((SectionVisibility.get(level, pos, section).fromFace(Direction.WEST.ordinal()) & (1 << Direction.EAST.ordinal())) == 0, "Changed walls invalidate connectivity");
+        Arena a = new Arena(test, 3, false); Observer observer = observer(level, new BlockPos(a.x + 8, 178, a.z + 8));
+        var view = AntiXrayFeature.view(observer.player); registerAll(a, view);
+        BlockPos hole = new BlockPos(a.x + 8, 176, a.z + 8);
+        for (int dy = 0; dy < 5; dy++) level.setBlock(hole.below(dy), Blocks.AIR.defaultBlockState(), 3);
+        step(view, 64);
+        test.assertTrue(read(level, lastChunk(observer, a.parts[0].getPos()), hole.below(4)).isAir(), "Surface excavation leaves no phantom stone");
+        test.succeed();
+    }
+
+    @GameTest(maxTicks = 100)
+    public void togglesUnloadsAndPlayerSpecificChunks(GameTestHelper test) {
+        Arena a = new Arena(test, 3, false);
+        Observer first = observer(a.level, a.eye), second = observer(a.level, a.chest);
+        var av = AntiXrayFeature.view(first.player); var bv = AntiXrayFeature.view(second.player);
+        var original = packet(a, 2); registerAll(a, av);
+        var ah = (ClientboundLevelChunkWithLightPacket) av.filter(original);
+        var bh = (ClientboundLevelChunkWithLightPacket) bv.filter(original);
+        test.assertTrue(read(a.level, ah, a.chest).is(Blocks.STONE) && read(a.level, bh, a.chest).is(Blocks.CHEST), "The same packet has different private section maps");
+        test.assertTrue(read(a.level, original, a.chest).is(Blocks.CHEST), "Original source is unchanged");
+        var update = new ClientboundBlockUpdatePacket(a.chest, Blocks.CHEST.defaultBlockState());
+        try {
+            DodoConfig.getInstance().setEnabled(AntiXrayFeature.ID, false); step(av, 64);
+            test.assertTrue(av.filter(update) == update, "Disable restores vanilla");
+            DodoConfig.getInstance().setEnabled(AntiXrayFeature.ID, true); step(av, 64);
+            av.filter(new ClientboundForgetLevelChunkPacket(a.parts[2].getPos()));
+            test.assertTrue(av.filter(update) == null, "Forgotten chunks cannot receive block information");
+        } finally { DodoConfig.getInstance().setEnabled(AntiXrayFeature.ID, true); }
+        test.succeed();
+    }
+
+    @GameTest(maxTicks = 100)
+    public void flightBenchmark(GameTestHelper test) throws java.io.IOException {
+        String label = System.getProperty("dodosmp.antixray.benchmark"); if (label == null) { test.succeed(); return; }
+        Arena a = new Arena(test, 8, true); Observer observer = observer(a.level, a.eye); var view = AntiXrayFeature.view(observer.player);
+        long start = System.nanoTime(); registerAll(a, view); double initial = (System.nanoTime() - start) / 1e6;
+        long nodes = AntiXrayFeature.discoveryBudget().totalNodes(), builds = SectionVisibility.mixedBuilds();
+        start = System.nanoTime(); drain(view); double discovery = (System.nanoTime() - start) / 1e6;
+        String json = "{\"eightChunkInitialMs\":" + initial + ",\"connectedDiscoveryMs\":" + discovery
+                + ",\"sectionSteps\":" + (AntiXrayFeature.discoveryBudget().totalNodes() - nodes) + ",\"mixedSectionBuilds\":" + (SectionVisibility.mixedBuilds() - builds) + "}";
+        var directory = java.nio.file.Path.of(System.getProperty("dodosmp.antixray.benchmark-dir"));
+        java.nio.file.Files.createDirectories(directory); java.nio.file.Files.writeString(directory.resolve(label + ".json"), json);
+        System.out.println("[AntiXrayBenchmark] " + json); test.succeed();
+    }
+
+    private static void step(ClientWorldView view, int nodes) { AntiXrayFeature.discoveryBudget().reset(1_000_000_000L, nodes); view.prepareTick(); view.refresh(Long.MAX_VALUE); }
+    private static void drain(ClientWorldView view) {
+        for (int i = 0; i < 200; i++) { step(view, 64); if (!view.hasPendingWork()) return; }
+        throw new AssertionError("Section graph did not finish");
+    }
     private static Observer observer(ServerLevel level, BlockPos pos) {
-        grantTestWork();
-        GameProfile profile = new GameProfile(UUID.randomUUID(), "AntiXrayTest");
+        var profile = new GameProfile(UUID.randomUUID(), "AntiXrayTest");
         var player = new ServerPlayer(level.getServer(), level, profile, ClientInformation.createDefault());
         var connection = new RecordingConnection();
         new ServerGamePacketListenerImpl(level.getServer(), connection, player, CommonListenerCookie.createInitial(profile, false));
         player.setPos(pos.getX() + .5, pos.getY(), pos.getZ() + .5);
         return new Observer(player, connection);
     }
-
-    private static void grantTestWork() {
-        // Functional tests control their allowance; budget tests below use the
-        // actual production limits and also exercise exhaustion explicitly.
-        AntiXrayFeature.blockBudget().reset(1_000_000_000L, 1_000_000, 10_000);
-        AntiXrayFeature.entityBudget().reset(1_000_000_000L, 100_000, 10_000);
-    }
-
     private record Observer(ServerPlayer player, RecordingConnection connection) {}
-
     private static final class RecordingConnection extends Connection {
         final List<Packet<?>> packets = new ArrayList<>();
         RecordingConnection() { super(PacketFlow.SERVERBOUND); }
         @Override public void send(Packet<?> packet, ChannelFutureListener callback, boolean flush) { packets.add(packet); }
     }
-
     private static final class Arena {
-        final ServerLevel level;
-        final BlockPos base, chest, ore, air;
-        Arena(GameTestHelper test) {
-            level = test.getLevel();
-            BlockPos origin = test.absolutePos(BlockPos.ZERO);
-            base = new BlockPos(origin.getX(), -32, origin.getZ());
-            chest = base.offset(5, 1, 3);
-            ore = base.offset(5, 2, 4);
-            air = base.offset(4, 2, 3);
-            for (int x = 0; x <= 6; x++) for (int y = 0; y <= 4; y++) for (int z = 0; z <= 6; z++) {
-                boolean wall = x == 0 || x == 3 || x == 6 || y == 0 || y == 4 || z == 0 || z == 6;
-                level.setBlock(base.offset(x, y, z), wall ? Blocks.STONE.defaultBlockState() : Blocks.AIR.defaultBlockState(), 3);
+        static final int SUMMIT = 176;
+        final ServerLevel level; final PalettedContainerFactory factory; final LevelChunk[] parts;
+        final int x, z; final BlockPos eye, chest, pocket;
+        Arena(GameTestHelper test, int count, boolean open) {
+            level = test.getLevel(); factory = PalettedContainerFactory.create(level.registryAccess());
+            ChunkPos first = level.getChunkAt(test.absolutePos(BlockPos.ZERO)).getPos(); x = first.getMinBlockX(); z = first.getMinBlockZ();
+            parts = new LevelChunk[count];
+            for (int i = 0; i < count; i++) {
+                LevelChunk chunk = level.getChunk(first.x + i, first.z); parts[i] = chunk;
+                for (int y = 64; y < SUMMIT; y += 16) chunk.getSections()[level.getSectionIndex(y)] = filled(Blocks.STONE.defaultBlockState());
+                var top = new LevelChunkSection(factory);
+                for (int zz = 0; zz < 16; zz++) for (int xx = 0; xx < 16; xx++) top.setBlockState(xx, 0, zz, Blocks.GRASS_BLOCK.defaultBlockState());
+                chunk.getSections()[level.getSectionIndex(SUMMIT)] = top;
+                if (open || i == 0 || i == count - 1) chunk.getSections()[level.getSectionIndex(80)] = new LevelChunkSection(factory);
+                Heightmap.primeHeightmaps(chunk, EnumSet.allOf(Heightmap.Types.class));
             }
-            level.setBlock(chest, Blocks.CHEST.defaultBlockState(), 3);
-            level.setBlock(ore, Blocks.DIAMOND_ORE.defaultBlockState(), 3);
+            eye = new BlockPos(x + 8, 82, z + 8);
+            chest = new BlockPos(parts[count - 1].getPos().getMinBlockX() + 8, 82, z + 8);
+            pocket = new BlockPos(x + 13, 93, z + 13);
+            if (!open) {
+                for (int dx = -1; dx <= 1; dx++) for (int dy = -1; dy <= 1; dy++) for (int dz = -1; dz <= 1; dz++) level.setBlock(pocket.offset(dx, dy, dz), Blocks.STONE.defaultBlockState(), 2);
+                level.setBlock(pocket, Blocks.AIR.defaultBlockState(), 2);
+                level.setBlock(chest, Blocks.CHEST.defaultBlockState(), 2);
+                level.setBlock(chest.offset(1, 0, 1), Blocks.DIAMOND_ORE.defaultBlockState(), 2);
+            }
+            SurfaceProfiles.clear(); SectionVisibility.clear();
         }
-        void open() { doorway(Blocks.AIR.defaultBlockState()); }
-        void close() { doorway(Blocks.STONE.defaultBlockState()); }
-        void doorway(BlockState state) {
-            for (int y = 1; y <= 3; y++) for (int z = 2; z <= 4; z++) level.setBlock(base.offset(3, y, z), state, 3);
-        }
+        LevelChunkSection filled(BlockState state) { return new LevelChunkSection(new PalettedContainer<>(state, factory.blockStatesStrategy()), factory.createForBiomes()); }
+        void openMiddle() { for (int xx = x + 16; xx < x + 32; xx++) level.setBlock(new BlockPos(xx, 82, z + 8), Blocks.AIR.defaultBlockState(), 3); }
     }
-
-    private static ClientboundLevelChunkWithLightPacket chunkPacket(ServerLevel level, LevelChunk chunk) {
-        return new ClientboundLevelChunkWithLightPacket(chunk, level.getLightEngine(), null, null);
+    private static ClientboundLevelChunkWithLightPacket packet(Arena a, int part) { return new ClientboundLevelChunkWithLightPacket(a.parts[part], a.level.getLightEngine(), null, null); }
+    private static ClientboundLevelChunkWithLightPacket register(Arena a, ClientWorldView view, int part) { return (ClientboundLevelChunkWithLightPacket) view.filter(packet(a, part)); }
+    private static void registerAll(Arena a, ClientWorldView view) { for (int i = 0; i < a.parts.length; i++) register(a, view, i); }
+    private static ClientboundLevelChunkWithLightPacket lastChunk(Observer observer, ChunkPos pos) {
+        ClientboundLevelChunkWithLightPacket last = null;
+        for (var packet : observer.connection.packets) if (packet instanceof ClientboundLevelChunkWithLightPacket full && full.getX() == pos.x && full.getZ() == pos.z) last = full;
+        return last;
     }
-
-    private static BlockState read(ServerLevel level, ClientboundLevelChunkWithLightPacket packet, BlockPos pos) {
-        return readSection(level, packet, level.getSectionIndex(pos.getY()))
-                .getBlockState(pos.getX() & 15, pos.getY() & 15, pos.getZ() & 15);
-    }
-
+    private static BlockState read(ServerLevel level, ClientboundLevelChunkWithLightPacket packet, BlockPos pos) { return readSection(level, packet, level.getSectionIndex(pos.getY())).getBlockState(pos.getX() & 15, pos.getY() & 15, pos.getZ() & 15); }
     private static LevelChunkSection readSection(ServerLevel level, ClientboundLevelChunkWithLightPacket packet, int index) {
-        var buffer = packet.getChunkData().getReadBuffer();
-        var section = new LevelChunkSection(PalettedContainerFactory.create(level.registryAccess()));
-        for (int i = 0; i <= index; i++) section.read(buffer);
-        return section;
+        if (packet == null) throw new AssertionError("No published chunk");
+        var buffer = packet.getChunkData().getReadBuffer(); var section = new LevelChunkSection(PalettedContainerFactory.create(level.registryAccess()));
+        for (int i = 0; i <= index; i++) section.read(buffer); return section;
     }
-
-    private static List<Object> tags(ClientboundLevelChunkWithLightPacket packet) {
-        return ((AntiXrayChunkDataAccessor) packet.getChunkData()).dodo$getBlockEntities();
-    }
-
-    private static int blockLight(ServerLevel level, ClientboundLightUpdatePacketData data, BlockPos pos) {
-        int section = level.getSectionIndex(pos.getY()) + 1;
-        if (!data.getBlockYMask().get(section)) return 0;
-        int array = data.getBlockYMask().get(0, section).cardinality();
-        byte[] values = data.getBlockUpdates().get(array);
-        int cell = ((pos.getY() & 15) << 8) | ((pos.getZ() & 15) << 4) | (pos.getX() & 15);
-        return ((values[cell >> 1] & 255) >> ((cell & 1) * 4)) & 15;
-    }
-
-    private static boolean hasState(List<Packet<?>> packets, BlockPos target, BlockState expected) {
-        boolean[] found = {false};
-        for (Packet<?> packet : packets) {
-            if (packet instanceof ClientboundSectionBlocksUpdatePacket update) {
-                update.runUpdates((pos, state) -> { if (pos.equals(target) && state == expected) found[0] = true; });
-            }
-        }
-        return found[0];
-    }
-
-    private static boolean hasSpawn(List<Packet<?>> packets, int id) {
-        for (Packet<?> packet : packets) {
-            if (packet instanceof ClientboundAddEntityPacket add && add.getId() == id) return true;
-            if (packet instanceof ClientboundBundlePacket bundle) {
-                for (var child : bundle.subPackets()) if (child instanceof ClientboundAddEntityPacket add && add.getId() == id) return true;
-            }
+    private static boolean hasTag(ClientboundLevelChunkWithLightPacket packet, BlockPos pos) {
+        for (Object tag : ((AntiXrayChunkDataAccessor) packet.getChunkData()).dodo$getBlockEntities()) {
+            var info = (AntiXrayBlockEntityInfoAccessor) tag;
+            if (info.dodo$getY() == pos.getY() && ((info.dodo$getPackedXZ() >> 4) & 15) == (pos.getX() & 15) && (info.dodo$getPackedXZ() & 15) == (pos.getZ() & 15)) return true;
         }
         return false;
+    }
+    private static ClientboundLightUpdatePacket uniformLight(Arena a, int part, int value) {
+        var packet = new ClientboundLightUpdatePacket(a.parts[part].getPos(), a.level.getLightEngine(), new BitSet(), new BitSet()); var data = packet.getLightData();
+        for (int s = 0; s < a.level.getSectionsCount() + 2; s++) {
+            byte[] raw = new byte[2048]; Arrays.fill(raw, (byte) (value | value << 4));
+            data.getBlockYMask().set(s); data.getBlockUpdates().add(raw); data.getSkyYMask().set(s); data.getSkyUpdates().add(raw);
+        }
+        return packet;
+    }
+    private static int light(ServerLevel level, ClientboundLightUpdatePacketData data, BlockPos pos) {
+        int section = level.getSectionIndex(pos.getY()) + 1; if (!data.getBlockYMask().get(section)) return 0;
+        byte[] raw = data.getBlockUpdates().get(data.getBlockYMask().get(0, section).cardinality());
+        int cell = ((pos.getY() & 15) << 8) | ((pos.getZ() & 15) << 4) | (pos.getX() & 15); return ((raw[cell >> 1] & 255) >> ((cell & 1) * 4)) & 15;
     }
 }

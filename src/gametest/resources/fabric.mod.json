@@ -4,8 +4,7 @@
   "version": "1.0.0",
   "name": "DodoSMP server tests",
   "environment": "server",
-  "mixins": ["dodosmp-tests.mixins.json"],
   "entrypoints": {
-    "fabric-gametest": ["dodo.dodosmpplugin.antixray.AntiXrayTests"]
+    "fabric-gametest": ["dodo.dodosmpplugin.antixray.AntiXrayTests", "dodo.dodosmpplugin.anticheat.AntiCheatTests"]
   }
 }
