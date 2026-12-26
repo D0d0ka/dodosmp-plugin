@@ -82,26 +82,31 @@ stone. The equivalent top-level field in `config/dodosmp.json` is:
 ```
 
 A shared natural-terrain height cache follows mountains above Y=64. Trees and
-wooden roofs are skipped; neighboring heights preserve exposed cliff faces.
+wooden roofs are skipped. Cliff faces use the exact adjacent-air visibility mask;
+low neighboring columns do not uncover the mountain interior.
 Floating ice over water is skipped when finding the seabed, so frozen lakes keep
 their water. Solid ice terrain still counts as terrain. End islands retain their
 undersides and the void below them.
 
-Discovery now works in **whole 16×16×16 sections**. A six-face connectivity graph
-starts at the camera and follows connected sections across all chunks received by
-that client. There is no 32-block discovery radius. Surface observers can discover
-distant mountain cave mouths through the same graph. The camera's own traversable
-section is immediately real when its chunk arrives. Open sections use a palette
-fast path; mixed sections cache their air/transparent-block connectivity and
-invalidate it when walls or doors change. Solid sections stop further traversal.
+Discovery is computed in **16×16×16 sections**, with exact connected air spaces
+inside each section. Only the space reached from the camera and its single-block
+wall skin are revealed. Sealed rooms, isolated air pockets and buried ores remain
+covered even in the same section as the camera. Openings must match at the exact
+block coordinates across a section boundary; touching the same face is insufficient.
+Closed doors and solid walls block discovery. Exposed ore faces become real.
 
-Reveals use bulk vanilla chunk palettes, so each section becomes real together
-instead of streaming individual layers or thousands of block updates. Discovered
-sections remain real until the chunk leaves the client. **Everything inside a
-discovered section is revealed**, including isolated pockets and ores in that
-16-cube. This coarser protection is the tradeoff for faster cave discovery. Surface
-entities use normal tracking; underground entities, block entity data, lighting
-and locator waypoints follow the published section map.
+There is no 32-block discovery radius. Connected caves can be prefetched across
+all chunks received by that client, including distant mountain mouths. The camera's
+own connected space is resolved immediately when its chunk arrives. Open and fully
+solid sections use palette fast paths; mixed sections share a bounded cache of
+connected components. Wall and door changes invalidate that cache.
+
+Reveals use bulk vanilla chunk palettes: a section's visibility changes arrive
+together instead of streaming individual layers or thousands of block updates.
+The packet retains cover blocks at hidden positions inside the section. Discovered
+cells remain real until the chunk leaves the client. Surface entities use normal
+tracking; underground entities, block entity data, lighting and locator waypoints
+follow the same published cell mask, including in partially discovered sections.
 
 There are no per-block sight rays or periodic whole-view rescans. Discovery has a
 server-wide allowance of 2 ms / 64 section steps per tick. Publication is limited
@@ -121,18 +126,21 @@ Run the isolated server tests and build with Java 25:
 ./gradlew build
 ```
 
-The separate test mod covers atomic section reveals, caves over 100 blocks away,
-distant mountain mouths, frozen lakes, End islands, dimension settings and admin
-commands, player-specific data, lighting, updates, cache invalidation, toggles,
-unloading and bounded/idle work. It is not included in the production JAR.
+The separate test mod covers sealed rooms and ores viewed from the surface, hidden
+pockets within the camera section, mismatched boundary openings, cliff leaks,
+bulk section reveals, caves over 100 blocks away, distant mountain mouths, frozen
+lakes, End islands, dimension settings and admin commands, player-specific data,
+lighting, updates, cache invalidation, toggles, unloading and bounded/idle work.
+It is not included in the production JAR.
 Results: `build/test-results/gametest.xml`. An optional eight-chunk cave benchmark:
 
 ```bash
-./gradlew runGameTest -PantiXrayBenchmark=sections-v4
+./gradlew runGameTest -PantiXrayBenchmark=sections-v5
 ```
 
-Timings: `build/reports/antixray/sections-v4.json`. Restart the server after replacing
-the JAR; the new anti-xray startup message ends with `(v4)`.
+Timings: `build/reports/antixray/sections-v5.json`. Restart the server after replacing
+the JAR; the new anti-xray startup message ends with `(v5)`. Reconnect clients when
+testing a fix: previously transmitted terrain can remain in a client's memory.
 
 ## Anti-cheat
 

@@ -37,19 +37,20 @@ import java.util.UUID;
 
 public final class AntiXrayTests {
     @GameTest(maxTicks = 100)
-    public void wholeCameraSectionAndSealedFarCave(GameTestHelper test) {
+    public void connectedSpaceAndSealedFarCave(GameTestHelper test) {
         Arena a = new Arena(test, 3, false);
         Observer observer = observer(a.level, a.eye);
         var view = AntiXrayFeature.view(observer.player);
         ClientboundLevelChunkWithLightPacket root = register(a, view, 0), far = register(a, view, 2);
         register(a, view, 1);
-        test.assertTrue(read(a.level, root, a.pocket).isAir(), "Even an isolated pocket in the camera's 16-cube is sent atomically");
+        test.assertTrue(read(a.level, root, a.pocket).is(Blocks.STONE), "An isolated pocket in the camera cube stays hidden");
         test.assertTrue(read(a.level, far, a.chest).is(Blocks.STONE), "A far sealed section remains covered");
         test.assertFalse(hasTag(far, a.chest), "Hidden chest NBT is absent");
         LevelChunkSection section = readSection(a.level, far, a.level.getSectionIndex(82));
         test.assertFalse(section.getStates().maybeHas(state -> state.is(Blocks.CHEST) || state.is(Blocks.DIAMOND_ORE)), "Cover palette has no hidden IDs");
         drain(view);
         test.assertFalse(view.shown(a.chest), "An entire solid middle section stops the visibility graph");
+        test.assertFalse(view.shown(a.pocket), "Section publication does not expose a separate room in the same cube");
         a.openMiddle(); drain(view);
         test.assertTrue(view.shown(a.chest), "A tunnel connects and opens the complete far section");
         var published = lastChunk(observer, a.parts[2].getPos());
@@ -213,11 +214,19 @@ public final class AntiXrayTests {
         for (int x = 0; x < 16; x++) section.setBlockState(x, 8, 8, Blocks.AIR.defaultBlockState());
         SectionPos pos = SectionPos.of(0, 0, 0);
         var first = SectionVisibility.get(level, pos, section);
-        test.assertTrue((first.fromFace(Direction.WEST.ordinal()) & (1 << Direction.EAST.ordinal())) != 0, "Air tunnel connects opposite faces");
+        test.assertTrue(first.component(8 * 256 + 8 * 16) != 0 && first.component(8 * 256 + 8 * 16) == first.component(8 * 256 + 8 * 16 + 15), "Air tunnel connects the exact opposite cells");
         long builds = SectionVisibility.mixedBuilds();
         test.assertTrue(SectionVisibility.get(level, pos, section) == first && SectionVisibility.mixedBuilds() == builds, "Mixed connectivity is shared and cached");
         section.setBlockState(7, 8, 8, Blocks.STONE.defaultBlockState()); SectionVisibility.changed(level, pos.asLong());
-        test.assertTrue((SectionVisibility.get(level, pos, section).fromFace(Direction.WEST.ordinal()) & (1 << Direction.EAST.ordinal())) == 0, "Changed walls invalidate connectivity");
+        var split = SectionVisibility.get(level, pos, section);
+        test.assertTrue(split.component(8 * 256 + 8 * 16) != split.component(8 * 256 + 8 * 16 + 15), "Changed walls invalidate exact components");
+        for (Direction face : Direction.values()) for (int slot = 0; slot < 256; slot++) {
+            int a = SectionVisibility.faceCell(face, slot), b = SectionVisibility.faceCell(face.getOpposite(), slot);
+            test.assertTrue((a & 15) + face.getStepX() == (b & 15) + face.getStepX() * 16
+                    && (a >> 8) + face.getStepY() == (b >> 8) + face.getStepY() * 16
+                    && ((a >> 4) & 15) + face.getStepZ() == ((b >> 4) & 15) + face.getStepZ() * 16,
+                    "All six boundary mappings match exactly at every block position");
+        }
         Arena a = new Arena(test, 3, false); Observer observer = observer(level, new BlockPos(a.x + 8, 178, a.z + 8));
         var view = AntiXrayFeature.view(observer.player); registerAll(a, view);
         BlockPos hole = new BlockPos(a.x + 8, 176, a.z + 8);
@@ -245,6 +254,83 @@ public final class AntiXrayTests {
             av.filter(new ClientboundForgetLevelChunkPacket(a.parts[2].getPos()));
             test.assertTrue(av.filter(update) == null, "Forgotten chunks cannot receive block information");
         } finally { DodoConfig.getInstance().setEnabled(AntiXrayFeature.ID, true); }
+        test.succeed();
+    }
+
+    @GameTest(maxTicks = 100)
+    public void surfaceCannotRevealSealedRoomsOrBuriedOres(GameTestHelper test) {
+        Arena a = new Arena(test, 3, false);
+        LevelChunk target = a.parts[2]; int tx = target.getPos().getMinBlockX();
+        // The sealed box shares its 16-cube with outdoor air, as real hilltops do.
+        for (int y = 177; y <= 187; y++) for (int z = 4; z <= 12; z++) for (int x = 4; x <= 12; x++) {
+            boolean wall = y <= 178 || y >= 186 || x <= 5 || x >= 11 || z <= 5 || z >= 11;
+            a.level.setBlock(new BlockPos(tx + x, y, a.z + z), (wall ? Blocks.STONE : Blocks.AIR).defaultBlockState(), 2);
+        }
+        BlockPos chest = new BlockPos(tx + 8, 181, a.z + 8), buried = new BlockPos(tx + 8, 174, a.z + 8);
+        a.level.setBlock(chest, Blocks.CHEST.defaultBlockState(), 2);
+        a.level.setBlock(buried, Blocks.DIAMOND_ORE.defaultBlockState(), 2);
+        SurfaceProfiles.clear();
+        Observer observer = observer(a.level, new BlockPos(a.x + 8, 188, a.z + 8));
+        var view = AntiXrayFeature.view(observer.player); registerAll(a, view); drain(view);
+        var packet = lastChunk(observer, target.getPos());
+        test.assertFalse(view.shown(chest), "A surface observer cannot discover a sealed room surrounded by outdoor air");
+        test.assertFalse(view.shown(buried), "Outdoor discovery does not reveal buried ores");
+        test.assertTrue(read(a.level, packet, chest).is(Blocks.STONE) && read(a.level, packet, buried).is(Blocks.STONE), "Actual published chunk hides room and ore");
+        test.assertFalse(hasTag(packet, chest), "Published NBT contains no hidden chest");
+        var lightPacket = (ClientboundLightUpdatePacket) view.filter(uniformLight(a, 2, 11));
+        test.assertTrue(light(a.level, lightPacket.getLightData(), chest) == 0, "Sealed rooms do not leak light after adjacent discovery");
+        ArmorStand mob = new ArmorStand(a.level, chest.getX() + .5, chest.getY(), chest.getZ() + .5);
+        test.assertFalse(view.canSeeEntity(mob), "Sealed room entities remain hidden");
+        var block = (ClientboundBlockUpdatePacket) view.filter(new ClientboundBlockUpdatePacket(chest, Blocks.CHEST.defaultBlockState()));
+        test.assertTrue(block.getBlockState().is(Blocks.STONE), "Incremental updates cannot leak the hidden chest");
+        test.succeed();
+    }
+
+    @GameTest(maxTicks = 100)
+    public void mismatchedFaceOpeningsDoNotConnect(GameTestHelper test) {
+        Arena a = new Arena(test, 3, false);
+        a.parts[0].getSections()[a.level.getSectionIndex(80)] = a.filled(Blocks.STONE.defaultBlockState());
+        for (int x = 0; x < 16; x++) a.level.setBlock(new BlockPos(a.x + x, 83, a.z + 3), Blocks.AIR.defaultBlockState(), 2);
+        for (int x = 16; x < 32; x++) a.level.setBlock(new BlockPos(a.x + x, 91, a.z + 11), Blocks.AIR.defaultBlockState(), 2);
+        SectionVisibility.clear();
+        Observer observer = observer(a.level, new BlockPos(a.x + 8, 82, a.z + 3));
+        var view = AntiXrayFeature.view(observer.player); registerAll(a, view); drain(view);
+        test.assertFalse(view.shown(a.chest), "Two tunnels touching the same section face at different coordinates are not connected");
+        for (int x = 16; x < 32; x++) a.level.setBlock(new BlockPos(a.x + x, 83, a.z + 3), Blocks.AIR.defaultBlockState(), 3);
+        drain(view);
+        test.assertTrue(view.shown(a.chest), "The exact matching opening reveals the far room");
+        test.succeed();
+    }
+
+    @GameTest(maxTicks = 100)
+    public void hiddenPocketAndOreInsideCameraCube(GameTestHelper test) {
+        Arena a = new Arena(test, 3, false);
+        BlockPos buried = a.pocket.below();
+        a.level.setBlock(buried, Blocks.DIAMOND_ORE.defaultBlockState(), 2);
+        Observer observer = observer(a.level, a.eye); var view = AntiXrayFeature.view(observer.player);
+        var initial = register(a, view, 0); register(a, view, 1); register(a, view, 2); drain(view);
+        test.assertTrue(read(a.level, initial, buried).is(Blocks.STONE), "Initial camera packet conceals ore behind a wall");
+        test.assertFalse(view.shown(a.pocket) || view.shown(buried), "Remembered section does not imply remembered hidden cells");
+        a.level.setBlock(a.pocket.west(2), Blocks.AIR.defaultBlockState(), 3);
+        a.level.setBlock(a.pocket.west(), Blocks.AIR.defaultBlockState(), 3);
+        drain(view);
+        var packet = lastChunk(observer, a.parts[0].getPos());
+        test.assertTrue(read(a.level, packet, a.pocket).isAir(), "Breaking the wall discovers the pocket in a bulk packet");
+        test.assertTrue(read(a.level, packet, buried).is(Blocks.DIAMOND_ORE), "An ore becomes real once its face is exposed");
+        test.succeed();
+    }
+
+    @GameTest(maxTicks = 100)
+    public void cliffDoesNotExposeWholeNeighboringColumn(GameTestHelper test) {
+        Arena a = new Arena(test, 3, false); int tx = a.parts[2].getPos().getMinBlockX();
+        for (int y = 96; y <= 176; y++) for (int z = 0; z < 16; z++) a.level.setBlock(new BlockPos(tx, y, a.z + z), Blocks.AIR.defaultBlockState(), 2);
+        BlockPos room = new BlockPos(tx + 2, 130, a.z + 8);
+        a.level.setBlock(room, Blocks.CHEST.defaultBlockState(), 2);
+        SurfaceProfiles.clear();
+        Observer observer = observer(a.level, new BlockPos(a.x + 8, 178, a.z + 8));
+        var view = AntiXrayFeature.view(observer.player); registerAll(a, view); drain(view);
+        test.assertFalse(view.shown(room), "A low adjacent column does not uncover the mountain interior");
+        test.assertTrue(read(a.level, lastChunk(observer, a.parts[2].getPos()), room).is(Blocks.STONE), "Cliff publication preserves the one-block wall in front of a hidden chest");
         test.succeed();
     }
 
@@ -302,7 +388,7 @@ public final class AntiXrayTests {
             chest = new BlockPos(parts[count - 1].getPos().getMinBlockX() + 8, 82, z + 8);
             pocket = new BlockPos(x + 13, 93, z + 13);
             if (!open) {
-                for (int dx = -1; dx <= 1; dx++) for (int dy = -1; dy <= 1; dy++) for (int dz = -1; dz <= 1; dz++) level.setBlock(pocket.offset(dx, dy, dz), Blocks.STONE.defaultBlockState(), 2);
+                for (int dx = -2; dx <= 2; dx++) for (int dy = -2; dy <= 2; dy++) for (int dz = -2; dz <= 2; dz++) level.setBlock(pocket.offset(dx, dy, dz), Blocks.STONE.defaultBlockState(), 2);
                 level.setBlock(pocket, Blocks.AIR.defaultBlockState(), 2);
                 level.setBlock(chest, Blocks.CHEST.defaultBlockState(), 2);
                 level.setBlock(chest.offset(1, 0, 1), Blocks.DIAMOND_ORE.defaultBlockState(), 2);

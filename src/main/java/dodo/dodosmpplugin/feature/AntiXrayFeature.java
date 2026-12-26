@@ -32,7 +32,7 @@ public final class AntiXrayFeature implements DodoFeature {
 
     @Override
     public void register() {
-        DodosmpPlugin.LOGGER.info("[DodoSMP] Anti-xray: dimension materials + 16x16x16 section discovery (v4).");
+        DodosmpPlugin.LOGGER.info("[DodoSMP] Anti-xray: exact connected spaces + bulk 16x16x16 updates (v5).");
         // Register even when disabled so the admin toggle also works at runtime.
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> VIEWS.remove(handler.player));
         ServerLifecycleEvents.SERVER_STOPPED.register(server -> { VIEWS.clear(); SurfaceProfiles.clear(); dodo.dodosmpplugin.antixray.SectionVisibility.clear(); });
@@ -103,6 +103,7 @@ public final class AntiXrayFeature implements DodoFeature {
         Entity visibilityTarget = entity;
         LivingEntity indicatorOwner = HealthIndicatorFeature.ownerOf(entity);
         if (indicatorOwner != null) visibilityTarget = indicatorOwner;
+        if (indicatorOwner == player) return false;
         if (!enabled() || player == visibilityTarget || player.getCamera() == visibilityTarget
                 || player.getRootVehicle() == visibilityTarget.getRootVehicle()) return true;
         if (player.level() != visibilityTarget.level()) return false;

@@ -34,22 +34,12 @@ public final class SurfaceProfiles {
     }
 
     public static Mask create(ServerLevel level, LevelChunk chunk) {
-        Raw[] neighborhood = new Raw[9];
-        for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) {
-            LevelChunk neighbor = dx == 0 && dz == 0 ? chunk
-                    : level.getChunkSource().getChunkNow(chunk.getPos().x + dx, chunk.getPos().z + dz);
-            if (neighbor != null) neighborhood[(dz + 1) * 3 + dx + 1] = raw(level, neighbor);
-        }
-        Raw center = neighborhood[4];
+        Raw center = raw(level, chunk);
         int[] below = new int[256], bottom = center.bottom.clone();
         for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) {
             int height = center.top[z * 16 + x];
-            // Neighboring heights preserve exposed cliff faces and overhang edges.
-            for (int dz = -2; dz <= 2; dz++) for (int dx = -2; dx <= 2; dx++) {
-                int nx = x + dx, nz = z + dz;
-                Raw neighbor = neighborhood[((nz >> 4) + 1) * 3 + (nx >> 4) + 1];
-                if (neighbor != null) height = Math.min(height, neighbor.top[(nz & 15) * 16 + (nx & 15)]);
-            }
+            // Exposed cliff walls are revealed by exact adjacent air, not by
+            // lowering entire neighboring columns (which leaked sealed rooms).
             below[z * 16 + x] = Math.max(level.getMinY(), height - SKIN + 1);
         }
         return new Mask(level, below, bottom);
