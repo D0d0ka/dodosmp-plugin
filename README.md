@@ -82,8 +82,13 @@ stone. The equivalent top-level field in `config/dodosmp.json` is:
 ```
 
 A shared natural-terrain height cache follows mountains above Y=64. Trees and
-wooden roofs are skipped. Cliff faces use the exact adjacent-air visibility mask;
-low neighboring columns do not uncover the mountain interior.
+wooden roofs are skipped. A cached one-block exterior layer preserves mountain
+faces, stepped slopes, shallow overhangs and ice-spike sides in the initial chunk
+packet, even with black concrete as the cover block. It requires actual traversable
+space in an adjacent exterior column; it never lowers an entire column, crosses
+an intervening wall or starts connected-cave discovery. Neighboring chunk changes
+invalidate the cached layer. Block and light packets pack the same sparse visible
+cells instead of scanning every cell of each partly hidden section.
 Floating ice over water is skipped when finding the seabed, so frozen lakes keep
 their water. Solid ice terrain still counts as terrain. End islands retain their
 undersides and the void below them.
@@ -95,11 +100,20 @@ covered even in the same section as the camera. Openings must match at the exact
 block coordinates across a section boundary; touching the same face is insufficient.
 Closed doors and solid walls block discovery. Exposed ore faces become real.
 
-There is no 32-block discovery radius. Connected caves can be prefetched across
-all chunks received by that client, including distant mountain mouths. The camera's
-own connected space is resolved immediately when its chunk arrives. Open and fully
-solid sections use palette fast paths; mixed sections share a bounded cache of
-connected components. Wall and door changes invalidate that cache.
+Crossing a section boundary also requires a clear straight path from the camera
+to an actual matching opening. Connectivity around distant bends or through a tiny
+surface skylight no longer floods the entire cave. Opening tests sample at most
+ten positions per component/face, with a cap of 16 rays per section and 1,024 block
+steps per ray. They read only already-received chunks and never load terrain.
+Blocked frontiers wait for camera movement or a wall/door edit before retrying.
+
+There is no 32-block discovery radius: large, directly visible caves can still be
+prefetched across the received view. The camera's own connected space is resolved
+immediately when its chunk arrives. Open and fully solid sections use palette fast
+paths; mixed sections share a bounded cache of connected components. Wall and door
+changes invalidate that cache. Inside one 16-cube, a reached connected space is
+revealed together; boundary sampling may conservatively delay a very narrow view
+until the camera moves.
 
 Reveals use bulk vanilla chunk palettes: a section's visibility changes arrive
 together instead of streaming individual layers or thousands of block updates.
@@ -108,7 +122,7 @@ cells remain real until the chunk leaves the client. Surface entities use normal
 tracking; underground entities, block entity data, lighting and locator waypoints
 follow the same published cell mask, including in partially discovered sections.
 
-There are no per-block sight rays or periodic whole-view rescans. Discovery has a
+There are no rays per revealed block or periodic whole-view rescans. Discovery has a
 server-wide allowance of 2 ms / 64 section steps per tick. Publication is limited
 to eight bulk chunk updates per tick across all players, at most four per player's
 turn. Initial vanilla chunk sending is not throttled. Light packets preserve
@@ -128,18 +142,20 @@ Run the isolated server tests and build with Java 25:
 
 The separate test mod covers sealed rooms and ores viewed from the surface, hidden
 pockets within the camera section, mismatched boundary openings, cliff leaks,
-bulk section reveals, caves over 100 blocks away, distant mountain mouths, frozen
+bulk section reveals, visible caves over 100 blocks away, distant tiny skylights,
+bent tunnels and movement retries, mountain faces and ice spikes with black
+concrete (including initial packets, lighting and neighbor-cache changes), frozen
 lakes, End islands, dimension settings and admin commands, player-specific data,
 lighting, updates, cache invalidation, toggles, unloading and bounded/idle work.
 It is not included in the production JAR.
 Results: `build/test-results/gametest.xml`. An optional eight-chunk cave benchmark:
 
 ```bash
-./gradlew runGameTest -PantiXrayBenchmark=sections-v5
+./gradlew runGameTest -PantiXrayBenchmark=sections-v7
 ```
 
-Timings: `build/reports/antixray/sections-v5.json`. Restart the server after replacing
-the JAR; the new anti-xray startup message ends with `(v5)`. Reconnect clients when
+Timings: `build/reports/antixray/sections-v7.json`. Restart the server after replacing
+the JAR; the new anti-xray startup message ends with `(v7)`. Reconnect clients when
 testing a fix: previously transmitted terrain can remain in a client's memory.
 
 ## Anti-cheat

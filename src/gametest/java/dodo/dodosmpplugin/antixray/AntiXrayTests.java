@@ -80,7 +80,7 @@ public final class AntiXrayTests {
     }
 
     @GameTest(maxTicks = 100)
-    public void mountainMouthOpensWithoutApproaching(GameTestHelper test) {
+    public void distantSmallHoleDoesNotRevealWholeCave(GameTestHelper test) {
         Arena a = new Arena(test, 8, false);
         LevelChunk mouthChunk = a.parts[6];
         mouthChunk.getSections()[a.level.getSectionIndex(160)] = new LevelChunkSection(a.factory);
@@ -89,12 +89,29 @@ public final class AntiXrayTests {
         Heightmap.primeHeightmaps(mouthChunk, EnumSet.allOf(Heightmap.Types.class)); SurfaceProfiles.clear();
         Observer observer = observer(a.level, new BlockPos(a.x + 8, 177, a.z + 8));
         var view = AntiXrayFeature.view(observer.player);
-        for (int i = 0; i < 8; i++) register(a, view, i);
+        ClientboundLevelChunkWithLightPacket initial = null;
+        for (int i = 0; i < 8; i++) {
+            var packet = register(a, view, i);
+            if (i == 6) initial = packet;
+        }
         BlockPos interior = new BlockPos(mouthChunk.getPos().getMinBlockX() + 13, 165, a.z + 13);
         test.assertFalse(view.shown(interior), "Deep interior is initially masked");
         drain(view);
         test.assertTrue(observer.player.blockPosition().distSqr(interior) > 80 * 80, "Observer did not approach the mountain");
-        test.assertTrue(view.shown(interior), "Sky-connected section visibility discovers a distant cave entrance");
+        test.assertFalse(view.shown(interior), "A distant one-block skylight does not reveal the cave under the surface");
+        var published = lastChunk(observer, mouthChunk.getPos());
+        test.assertTrue(read(a.level, published == null ? initial : published, interior).is(Blocks.STONE), "Actual chunk palettes keep the distant cave covered");
+        test.assertTrue(view.shown(mouth), "The surface opening itself remains real");
+        var lightPacket = (ClientboundLightUpdatePacket) view.filter(uniformLight(a, 6, 11));
+        test.assertTrue(light(a.level, lightPacket.getLightData(), interior) == 0, "The occluded cave does not leak lighting");
+        ArmorStand mob = new ArmorStand(a.level, interior.getX() + .5, interior.getY(), interior.getZ() + .5);
+        test.assertFalse(view.canSeeEntity(mob), "Entities inside the occluded connected cave stay hidden");
+        long idle = AntiXrayFeature.discoveryBudget().totalNodes();
+        for (int tick = 0; tick < 10; tick++) step(view, 64);
+        test.assertTrue(AntiXrayFeature.discoveryBudget().totalNodes() == idle, "Blocked discovery waits for movement or world edits");
+        observer.player.setPos(mouth.getX() + .5, 173, mouth.getZ() + .5);
+        drain(view);
+        test.assertTrue(view.shown(interior), "Entering the cave reveals the current section without per-layer loading");
         test.succeed();
     }
 
@@ -328,9 +345,107 @@ public final class AntiXrayTests {
         a.level.setBlock(room, Blocks.CHEST.defaultBlockState(), 2);
         SurfaceProfiles.clear();
         Observer observer = observer(a.level, new BlockPos(a.x + 8, 178, a.z + 8));
-        var view = AntiXrayFeature.view(observer.player); registerAll(a, view); drain(view);
+        var view = AntiXrayFeature.view(observer.player); register(a, view, 0); register(a, view, 1);
+        var initial = register(a, view, 2); drain(view);
         test.assertFalse(view.shown(room), "A low adjacent column does not uncover the mountain interior");
-        test.assertTrue(read(a.level, lastChunk(observer, a.parts[2].getPos()), room).is(Blocks.STONE), "Cliff publication preserves the one-block wall in front of a hidden chest");
+        var published = lastChunk(observer, a.parts[2].getPos());
+        test.assertTrue(read(a.level, published == null ? initial : published, room).is(Blocks.STONE), "Cliff publication preserves the one-block wall in front of a hidden chest");
+        test.succeed();
+    }
+
+    @GameTest(maxTicks = 100)
+    public void connectedCaveBehindBendWaitsForMovement(GameTestHelper test) {
+        Arena a = new Arena(test, 3, false);
+        a.parts[0].getSections()[a.level.getSectionIndex(80)] = a.filled(Blocks.STONE.defaultBlockState());
+        for (int x = 0; x <= 23; x++) a.level.setBlock(new BlockPos(a.x + x, 83, a.z + 3), Blocks.AIR.defaultBlockState(), 2);
+        for (int z = 3; z <= 11; z++) a.level.setBlock(new BlockPos(a.x + 23, 83, a.z + z), Blocks.AIR.defaultBlockState(), 2);
+        for (int x = 23; x < 32; x++) a.level.setBlock(new BlockPos(a.x + x, 83, a.z + 11), Blocks.AIR.defaultBlockState(), 2);
+        SectionVisibility.clear();
+        Observer observer = observer(a.level, new BlockPos(a.x + 8, 82, a.z + 3));
+        var view = AntiXrayFeature.view(observer.player); registerAll(a, view); drain(view);
+        test.assertFalse(view.shown(a.chest), "Connectivity around two bends does not reveal the remote cave");
+        Observer stationary = observer(a.level, new BlockPos(a.x + 8, 82, a.z + 3));
+        var stationaryView = AntiXrayFeature.view(stationary.player); registerAll(a, stationaryView); drain(stationaryView);
+        test.assertFalse(stationaryView.shown(a.chest), "The stationary observer starts with the same occluded frontier");
+        observer.player.setPos(a.x + 26.5, 82, a.z + 11.5);
+        drain(view);
+        test.assertTrue(view.shown(a.chest), "Previously occluded frontier is retried when the camera moves around the bend");
+        for (int x = 24; x < 32; x++) a.level.setBlock(new BlockPos(a.x + x, 83, a.z + 3), Blocks.AIR.defaultBlockState(), 3);
+        drain(stationaryView);
+        test.assertTrue(stationaryView.shown(a.chest), "Opening a straight path retries sight without requiring player movement");
+        test.succeed();
+    }
+
+    @GameTest(maxTicks = 100)
+    public void blackConcreteKeepsMountainExteriorOnInitialPacket(GameTestHelper test) {
+        var config = DodoConfig.getInstance(); String old = config.getAntiXrayBlock("minecraft:overworld");
+        try {
+            config.setAntiXrayBlock("minecraft:overworld", "minecraft:black_concrete");
+            Arena a = new Arena(test, 3, false); LevelChunk mountain = a.parts[2]; int tx = mountain.getPos().getMinBlockX();
+            for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) {
+                int height = 208 + (x / 4) * 4;
+                for (int y = 177; y <= height; y++) {
+                    var block = y == height ? Blocks.SNOW_BLOCK : y >= height - 2 ? Blocks.DIRT : Blocks.STONE;
+                    mountain.getSection(a.level.getSectionIndex(y)).setBlockState(x, y & 15, z, block.defaultBlockState(), false);
+                }
+            }
+            BlockPos face = new BlockPos(tx, 198, a.z + 8), step = new BlockPos(tx + 4, 210, a.z + 8);
+            BlockPos recess = face.below(), ore = face.above(), chest = new BlockPos(tx + 8, 190, a.z + 8);
+            a.level.setBlock(recess, Blocks.AIR.defaultBlockState(), 2);
+            a.level.setBlock(ore, Blocks.DIAMOND_ORE.defaultBlockState(), 2);
+            a.level.setBlock(chest, Blocks.CHEST.defaultBlockState(), 2);
+            a.level.setBlock(chest.above(), Blocks.AIR.defaultBlockState(), 2);
+            Heightmap.primeHeightmaps(mountain, EnumSet.allOf(Heightmap.Types.class)); SurfaceProfiles.clear();
+            Observer observer = observer(a.level, new BlockPos(a.x + 8, 178, a.z + 8)); var view = AntiXrayFeature.view(observer.player);
+            register(a, view, 0); register(a, view, 1); var packet = register(a, view, 2);
+            test.assertTrue(read(a.level, packet, face).is(Blocks.STONE), "A tall mountain face across a chunk boundary is real immediately");
+            test.assertTrue(read(a.level, packet, step).is(Blocks.DIRT), "Stepped slopes retain their exposed side blocks");
+            test.assertTrue(read(a.level, packet, new BlockPos(tx + 4, 212, a.z + 8)).is(Blocks.SNOW_BLOCK), "Summit snow stays real");
+            test.assertTrue(read(a.level, packet, recess).isAir(), "One exterior layer below an overhang is not filled with concrete");
+            test.assertTrue(read(a.level, packet, ore).is(Blocks.DIAMOND_ORE), "An ore face exposed to outside air is real");
+            test.assertTrue(read(a.level, packet, chest).is(Blocks.BLACK_CONCRETE)
+                    && read(a.level, packet, chest.above()).is(Blocks.BLACK_CONCRETE), "The same packet conceals a sealed room behind the exterior skin");
+            test.assertFalse(hasTag(packet, chest), "The mountain's hidden chest NBT is absent");
+            var update = new ClientboundBlockUpdatePacket(step, Blocks.DIRT.defaultBlockState());
+            test.assertTrue(view.filter(update) == update, "Incremental updates use the same exterior mask");
+            var lightPacket = (ClientboundLightUpdatePacket) view.filter(uniformLight(a, 2, 11));
+            test.assertTrue(light(a.level, lightPacket.getLightData(), face) == 11
+                    && light(a.level, lightPacket.getLightData(), chest) == 0, "Exterior lighting stays real while the mountain interior is darkened");
+            test.assertTrue(light(a.level, lightPacket.getLightData(), face.east()) == 0,
+                    "Packing an exposed light nibble does not leak into its hidden neighbor");
+            test.assertTrue(light(a.level, lightPacket.getLightData(), new BlockPos(tx + 1, 198, a.z)) == 11,
+                    "The high light nibble on a different exposed face is preserved");
+            // Changing only the neighboring chunk must invalidate the shared skin.
+            LevelChunk wall = a.parts[1];
+            for (int y = 177; y <= 220; y++) for (int z = 0; z < 16; z++) wall.getSection(a.level.getSectionIndex(y)).setBlockState(15, y & 15, z, Blocks.STONE.defaultBlockState(), false);
+            Heightmap.primeHeightmaps(wall, EnumSet.allOf(Heightmap.Types.class));
+            SurfaceProfiles.changed(a.level, new BlockPos(tx - 1, 198, a.z + 8), Blocks.AIR.defaultBlockState(), Blocks.STONE.defaultBlockState());
+            var fresh = AntiXrayFeature.view(observer(a.level, new BlockPos(a.x + 8, 178, a.z + 8)).player);
+            register(a, fresh, 0); register(a, fresh, 1); var covered = register(a, fresh, 2);
+            test.assertTrue(read(a.level, covered, face).is(Blocks.BLACK_CONCRETE), "A newly covered face is hidden for a fresh observer; stale neighbor skins are not reused");
+        } finally { config.setAntiXrayBlock("minecraft:overworld", old); }
+        test.succeed();
+    }
+
+    @GameTest(maxTicks = 100)
+    public void blackConcreteKeepsIceSpikeSides(GameTestHelper test) {
+        var config = DodoConfig.getInstance(); String old = config.getAntiXrayBlock("minecraft:overworld");
+        try {
+            config.setAntiXrayBlock("minecraft:overworld", "minecraft:black_concrete");
+            Arena a = new Arena(test, 3, false); LevelChunk spike = a.parts[2]; int tx = spike.getPos().getMinBlockX();
+            for (int z = 5; z <= 11; z++) for (int x = 5; x <= 11; x++) {
+                int radius = Math.max(Math.abs(x - 8), Math.abs(z - 8)), height = radius <= 1 ? 240 : radius == 2 ? 224 : 208;
+                for (int y = 177; y <= height; y++) spike.getSection(a.level.getSectionIndex(y)).setBlockState(x, y & 15, z, Blocks.PACKED_ICE.defaultBlockState(), false);
+            }
+            for (int y = 177; y <= 248; y++) spike.getSection(a.level.getSectionIndex(y)).setBlockState(13, y & 15, 13, Blocks.ICE.defaultBlockState(), false);
+            Heightmap.primeHeightmaps(spike, EnumSet.allOf(Heightmap.Types.class)); SurfaceProfiles.clear();
+            Observer observer = observer(a.level, new BlockPos(a.x + 8, 178, a.z + 8)); var view = AntiXrayFeature.view(observer.player);
+            register(a, view, 0); register(a, view, 1); var packet = register(a, view, 2);
+            test.assertTrue(read(a.level, packet, new BlockPos(tx + 5, 198, a.z + 8)).is(Blocks.PACKED_ICE), "The tall outside of a packed-ice spike is real immediately");
+            test.assertTrue(read(a.level, packet, new BlockPos(tx + 6, 220, a.z + 8)).is(Blocks.PACKED_ICE), "Upper spike terraces keep their sides");
+            test.assertTrue(read(a.level, packet, new BlockPos(tx + 13, 230, a.z + 13)).is(Blocks.ICE), "A thin translucent ice spike is not turned into black concrete");
+            test.assertTrue(read(a.level, packet, new BlockPos(tx + 8, 200, a.z + 8)).is(Blocks.BLACK_CONCRETE), "Solid ice-spike interiors remain hidden");
+        } finally { config.setAntiXrayBlock("minecraft:overworld", old); }
         test.succeed();
     }
 
@@ -381,6 +496,7 @@ public final class AntiXrayTests {
                 var top = new LevelChunkSection(factory);
                 for (int zz = 0; zz < 16; zz++) for (int xx = 0; xx < 16; xx++) top.setBlockState(xx, 0, zz, Blocks.GRASS_BLOCK.defaultBlockState());
                 chunk.getSections()[level.getSectionIndex(SUMMIT)] = top;
+                for (int y = SUMMIT + 16; y < level.getMaxY(); y += 16) chunk.getSections()[level.getSectionIndex(y)] = new LevelChunkSection(factory);
                 if (open || i == 0 || i == count - 1) chunk.getSections()[level.getSectionIndex(80)] = new LevelChunkSection(factory);
                 Heightmap.primeHeightmaps(chunk, EnumSet.allOf(Heightmap.Types.class));
             }
@@ -396,7 +512,7 @@ public final class AntiXrayTests {
             SurfaceProfiles.clear(); SectionVisibility.clear();
         }
         LevelChunkSection filled(BlockState state) { return new LevelChunkSection(new PalettedContainer<>(state, factory.blockStatesStrategy()), factory.createForBiomes()); }
-        void openMiddle() { for (int xx = x + 16; xx < x + 32; xx++) level.setBlock(new BlockPos(xx, 82, z + 8), Blocks.AIR.defaultBlockState(), 3); }
+        void openMiddle() { for (int y = 82; y <= 83; y++) for (int xx = x + 16; xx < x + 32; xx++) level.setBlock(new BlockPos(xx, y, z + 8), Blocks.AIR.defaultBlockState(), 3); }
     }
     private static ClientboundLevelChunkWithLightPacket packet(Arena a, int part) { return new ClientboundLevelChunkWithLightPacket(a.parts[part], a.level.getLightEngine(), null, null); }
     private static ClientboundLevelChunkWithLightPacket register(Arena a, ClientWorldView view, int part) { return (ClientboundLevelChunkWithLightPacket) view.filter(packet(a, part)); }

@@ -39,6 +39,10 @@ public final class ClientWorldView {
     private final WaypointVisibility waypoints;
     private final Long2ObjectOpenHashMap<ChunkView> chunks = new Long2ObjectOpenHashMap<>();
     private final LongOpenHashSet pending = new LongOpenHashSet();
+    private final LongOpenHashSet occluded = new LongOpenHashSet();
+    private final int[] portalSamples = new int[10], portalScores = new int[10];
+    private int sightRays;
+    private boolean sightChanged;
     private final LongArrayFIFOQueue priority = new LongArrayFIFOQueue();
     private final LongArrayFIFOQueue queue = new LongArrayFIFOQueue();
     private final LongLinkedOpenHashSet dirty = new LongLinkedOpenHashSet();
@@ -80,10 +84,19 @@ public final class ClientWorldView {
     public void worldChanged(BlockPos pos, BlockState before, BlockState after) {
         ChunkView chunk = chunks.get(chunkKey(pos));
         if (!AntiXrayFeature.enabled() || chunk == null || chunk.mask == null) return;
-        if (pos.getY() >= chunk.mask.ceiling(pos.getX(), pos.getZ()) && (SurfaceProfiles.terrain(before) || SurfaceProfiles.terrain(after))) surfaceChecks.add(chunkKey(pos));
+        boolean geometry = SurfaceProfiles.terrain(before) || SurfaceProfiles.terrain(after) || traversable(before) != traversable(after);
+        if (geometry && (pos.getY() >= chunk.mask.ceiling(pos.getX(), pos.getZ()) || chunk.mask.exterior(pos.getX(), pos.getY(), pos.getZ()))) {
+            surfaceChecks.add(chunkKey(pos));
+            int x = pos.getX() & 15, z = pos.getZ() & 15;
+            if (x == 0) checkSurface(pos.getX() - 1, pos.getZ());
+            if (x == 15) checkSurface(pos.getX() + 1, pos.getZ());
+            if (z == 0) checkSurface(pos.getX(), pos.getZ() - 1);
+            if (z == 15) checkSurface(pos.getX(), pos.getZ() + 1);
+        }
         int index = level.getSectionIndex(pos.getY());
         if (index < 0 || index >= chunk.sections.length) return;
         if (traversable(before) != traversable(after)) {
+            sightChanged = true;
             if (chunk.sections[index] != null) enqueue(SectionPos.asLong(pos), true);
             BlockPos camera = BlockPos.containing(player.getCamera().getEyePosition());
             if (SectionPos.of(camera).asLong() == SectionPos.asLong(pos)) seedCamera(camera);
@@ -95,12 +108,20 @@ public final class ClientWorldView {
         return level.isOutsideBuildHeight(feet) || shown(feet) || shown(BlockPos.containing(entity.getEyePosition()));
     }
 
+    private void checkSurface(int x, int z) {
+        long key = ChunkPos.asLong(x >> 4, z >> 4);
+        if (chunks.containsKey(key)) surfaceChecks.add(key);
+    }
+
     public Packet<?> filter(Packet<?> packet) {
         if (sending) return packet;
         if (packet instanceof ClientboundForgetLevelChunkPacket forget) {
             long key = forget.pos().toLong();
             chunks.remove(key); dirty.remove(key); surfaceChecks.remove(key);
-            for (int s = 0; s < level.getSectionsCount(); s++) pending.remove(SectionPos.asLong(forget.pos().x, level.getSectionYFromSectionIndex(s), forget.pos().z));
+            for (int s = 0; s < level.getSectionsCount(); s++) {
+                long section = SectionPos.asLong(forget.pos().x, level.getSectionYFromSectionIndex(s), forget.pos().z);
+                pending.remove(section); occluded.remove(section);
+            }
             return packet;
         }
         if (packet instanceof ClientboundLevelChunkWithLightPacket chunk) {
@@ -184,13 +205,11 @@ public final class ClientWorldView {
                 fake.getSections()[section] = new LevelChunkSection(coverPalette, source.getBiomes()); continue;
             }
             var target = new LevelChunkSection(coverPalette.copy(), source.getBiomes());
-            int y0 = level.getSectionYFromSectionIndex(section) << 4;
-            for (int cell = 0; cell < 4096; cell++) {
+            BitSet cells = visibleCells(known, section);
+            for (int cell = cells.nextSetBit(0); cell >= 0; cell = cells.nextSetBit(cell + 1)) {
                 int x = cell & 15, y = cell >> 8, z = (cell >> 4) & 15;
-                if (!known.mask.contains(x, y0 + y, z) || visibility != null && visibility.published.get(cell)) {
-                    BlockState actual = source.getBlockState(x, y, z);
-                    if (actual != cover) target.setBlockState(x, y, z, actual, false);
-                }
+                BlockState actual = source.getBlockState(x, y, z);
+                if (actual != cover) target.setBlockState(x, y, z, actual, false);
             }
             fake.getSections()[section] = target;
         }
@@ -212,6 +231,7 @@ public final class ClientWorldView {
         for (Direction face : new Direction[]{Direction.NORTH, Direction.SOUTH, Direction.WEST, Direction.EAST}) {
             ChunkView neighbor = chunks.get(ChunkPos.asLong(added.x + face.getStepX(), added.z + face.getStepZ()));
             if (neighbor == null) continue;
+            surfaceChecks.add(neighbor.real.getPos().toLong());
             for (int index = 0; index < neighbor.sections.length; index++) {
                 SectionState state = neighbor.sections[index];
                 if (state != null && (state.openFaces & (1 << face.getOpposite().ordinal())) != 0) {
@@ -226,7 +246,7 @@ public final class ClientWorldView {
         updateMaterial();
         boolean enabled = AntiXrayFeature.enabled();
         if (enabled != wasEnabled) {
-            wasEnabled = enabled; pending.clear(); queue.clear(); priority.clear(); surfaceChecks.clear(); lastCamera = null;
+            wasEnabled = enabled; pending.clear(); occluded.clear(); queue.clear(); priority.clear(); surfaceChecks.clear(); lastCamera = null;
             dirty.addAll(chunks.keySet());
             if (enabled) for (ChunkView chunk : chunks.values()) {
                 java.util.Arrays.fill(chunk.sections, null);
@@ -241,9 +261,18 @@ public final class ClientWorldView {
         }
         if (enabled) {
             BlockPos camera = BlockPos.containing(player.getCamera().getEyePosition());
-            if (lastCamera == null || !SectionPos.of(camera).equals(SectionPos.of(lastCamera)) || camera.distSqr(lastCamera) >= 16) seedCamera(camera);
+            if (lastCamera == null || !SectionPos.of(camera).equals(SectionPos.of(lastCamera)) || camera.distSqr(lastCamera) >= 1) {
+                retryOccluded();
+                seedCamera(camera);
+            }
+            if (sightChanged) { sightChanged = false; retryOccluded(); }
         }
         waypoints.refresh(this::send);
+    }
+
+    private void retryOccluded() {
+        for (long section : occluded) enqueue(section, false);
+        occluded.clear();
     }
 
     private void seedCamera(BlockPos camera) {
@@ -289,6 +318,7 @@ public final class ClientWorldView {
     }
 
     private void discover(SectionPos pos) {
+        sightRays = 0;
         ChunkView chunk = chunks.get(pos.chunk().toLong());
         if (chunk == null || chunk.mask == null) return;
         int index = level.getSectionIndex(pos.minBlockY());
@@ -307,6 +337,7 @@ public final class ClientWorldView {
         }
         BlockPos camera = BlockPos.containing(player.getCamera().getEyePosition());
         if (SectionPos.of(camera).equals(pos)) activate(state, analysis.component(localCell(camera)));
+        boolean blocked = false;
         incoming: for (Direction face : DIRECTIONS) {
             if (analysis.allOpen() && !state.open.isEmpty()) break;
             SectionPos adjacent = pos.offset(face.getStepX(), face.getStepY(), face.getStepZ());
@@ -315,14 +346,19 @@ public final class ClientWorldView {
             if (neighbor == null) continue;
             SectionState reached = neighbor.sections[level.getSectionIndex(adjacent.minBlockY())];
             if (reached == null || (reached.openFaces & (1 << face.getOpposite().ordinal())) == 0) continue;
+            BitSet tried = new BitSet();
             for (int slot = 0; slot < 256; slot++) {
                 if (!reached.open.get(SectionVisibility.faceCell(face.getOpposite(), slot))) continue;
-                int cell = SectionVisibility.faceCell(face, slot);
-                state.visible.set(cell); // The directly exposed wall, even if opaque.
-                activate(state, analysis.component(cell));
+                int cell = SectionVisibility.faceCell(face, slot), component = analysis.component(cell);
+                if (component == 0) { state.visible.set(cell); continue; } // Exposed wall skin.
+                if (state.components.get(component) || tried.get(component)) continue;
+                tried.set(component);
+                if (!portalVisible(pos, face, component, analysis, reached)) { blocked = true; continue; }
+                activate(state, component);
                 if (analysis.allOpen()) break incoming;
             }
         }
+        if (blocked) occluded.add(pos.asLong()); else occluded.remove(pos.asLong());
         if (state.visible.cardinality() != previousVisible) {
             if (chunk.mask.section(index) == SurfaceProfiles.NONE || cover.getLightEmission() == 0 && !source.getStates().maybeHas(block -> block != cover)) state.publish();
             else dirty.add(chunk.real.getPos().toLong());
@@ -333,6 +369,72 @@ public final class ClientWorldView {
                 enqueue(adjacent.asLong(), false);
             }
         }
+    }
+
+    /** At most ten rays per candidate component/face, never a ray per cave block. */
+    private boolean portalVisible(SectionPos pos, Direction face, int component, SectionVisibility analysis, SectionState reached) {
+        if (sightRays >= 16) return false;
+        java.util.Arrays.fill(portalScores, Integer.MAX_VALUE);
+        java.util.Arrays.fill(portalSamples, -1);
+        var eye = player.getCamera().getEyePosition();
+        int cameraU = face.getAxis() == Direction.Axis.X ? (int) Math.floor(eye.z) - pos.minBlockZ() : (int) Math.floor(eye.x) - pos.minBlockX();
+        int cameraV = face.getAxis() == Direction.Axis.Y ? (int) Math.floor(eye.z) - pos.minBlockZ() : (int) Math.floor(eye.y) - pos.minBlockY();
+        cameraU = Math.clamp(cameraU, 0, 15); cameraV = Math.clamp(cameraV, 0, 15);
+        for (int slot = 0; slot < 256; slot++) {
+            int cell = SectionVisibility.faceCell(face, slot);
+            if (analysis.component(cell) != component || !reached.open.get(SectionVisibility.faceCell(face.getOpposite(), slot))) continue;
+            int u = slot & 15, v = slot >> 4;
+            for (int sample = 0; sample < 10; sample++) {
+                int targetU = sample == 0 ? cameraU : grid((sample - 1) % 3);
+                int targetV = sample == 0 ? cameraV : grid((sample - 1) / 3);
+                int score = (u - targetU) * (u - targetU) + (v - targetV) * (v - targetV);
+                if (score < portalScores[sample]) { portalScores[sample] = score; portalSamples[sample] = cell; }
+            }
+        }
+        for (int sample = 0; sample < 10; sample++) {
+            int cell = portalSamples[sample];
+            if (cell < 0) continue;
+            boolean duplicate = false;
+            for (int previous = 0; previous < sample; previous++) duplicate |= portalSamples[previous] == cell;
+            if (duplicate) continue;
+            if (sightRays++ >= 16) return false;
+            if (clearSight(pos.minBlockX() + (cell & 15) + .5,
+                    pos.minBlockY() + (cell >> 8) + .5, pos.minBlockZ() + ((cell >> 4) & 15) + .5)) return true;
+        }
+        return false;
+    }
+
+    private static int grid(int index) { return index == 0 ? 7 : index == 1 ? 0 : 15; }
+
+    /** Read only already-received chunks; conservative voxel DDA with a fixed maximum cost. */
+    private boolean clearSight(double targetX, double targetY, double targetZ) {
+        var eye = player.getCamera().getEyePosition();
+        double dx = targetX - eye.x, dy = targetY - eye.y, dz = targetZ - eye.z;
+        int x = (int) Math.floor(eye.x), y = (int) Math.floor(eye.y), z = (int) Math.floor(eye.z);
+        int endX = (int) Math.floor(targetX), endY = (int) Math.floor(targetY), endZ = (int) Math.floor(targetZ);
+        int stepX = Double.compare(dx, 0), stepY = Double.compare(dy, 0), stepZ = Double.compare(dz, 0);
+        double deltaX = stepX == 0 ? Double.POSITIVE_INFINITY : Math.abs(1 / dx);
+        double deltaY = stepY == 0 ? Double.POSITIVE_INFINITY : Math.abs(1 / dy);
+        double deltaZ = stepZ == 0 ? Double.POSITIVE_INFINITY : Math.abs(1 / dz);
+        double nextX = stepX == 0 ? Double.POSITIVE_INFINITY : (stepX > 0 ? x + 1 - eye.x : eye.x - x) * deltaX;
+        double nextY = stepY == 0 ? Double.POSITIVE_INFINITY : (stepY > 0 ? y + 1 - eye.y : eye.y - y) * deltaY;
+        double nextZ = stepZ == 0 ? Double.POSITIVE_INFINITY : (stepZ > 0 ? z + 1 - eye.z : eye.z - z) * deltaZ;
+        ChunkView chunk = null; int chunkX = Integer.MIN_VALUE, chunkZ = Integer.MIN_VALUE;
+        for (int steps = 0; steps < 1_024; steps++) {
+            if (level.isOutsideBuildHeight(y)) return false;
+            if ((x >> 4) != chunkX || (z >> 4) != chunkZ) {
+                chunkX = x >> 4; chunkZ = z >> 4;
+                chunk = chunks.get(ChunkPos.asLong(chunkX, chunkZ));
+                if (chunk == null) return false;
+            }
+            LevelChunkSection section = chunk.real.getSection(level.getSectionIndex(y));
+            if (!section.hasOnlyAir() && !traversable(section.getBlockState(x & 15, y & 15, z & 15))) return false;
+            if (x == endX && y == endY && z == endZ) return true;
+            if (nextX <= nextY && nextX <= nextZ) { x += stepX; nextX += deltaX; }
+            else if (nextY <= nextZ) { y += stepY; nextY += deltaY; }
+            else { z += stepZ; nextZ += deltaZ; }
+        }
+        return false;
     }
 
     private static void activate(SectionState state, int component) {
@@ -376,26 +478,32 @@ public final class ClientWorldView {
                 continue;
             }
             if (source == null && empty.get(s)) continue;
+            BitSet cells = visibleCells(chunk, s - 1);
             byte[] masked = null;
+            boolean nonzero = false;
             int y0 = (level.getMinSectionY() + s - 1) << 4;
-            if (chunk.mask.section(s - 1) == SurfaceProfiles.MIXED || visibility != null && !visibility.published.isEmpty()) {
-                masked = source == null ? new byte[2048] : source.clone();
-                for (int cell = 0; cell < 4096; cell++) {
-                    int x = cell & 15, y = y0 + (cell >> 8), z = (cell >> 4) & 15;
-                    if (chunk.mask.contains(x, y, z) && (visibility == null || !visibility.published.get(cell))) masked[cell >> 1] &= (byte) ~(15 << ((cell & 1) * 4));
-                    else if (source == null && sky && !empty.get(s)) {
-                        int value = level.getLightEngine().getLayerListener(LightLayer.SKY).getLightValue(new BlockPos(chunk.real.getPos().getMinBlockX() + x, y, chunk.real.getPos().getMinBlockZ() + z));
-                        masked[cell >> 1] |= (byte) (value << ((cell & 1) * 4));
-                    }
+            if (!cells.isEmpty() && (source != null || sky)) {
+                masked = new byte[2048];
+                for (int cell = cells.nextSetBit(0); cell >= 0; cell = cells.nextSetBit(cell + 1)) {
+                    int shift = (cell & 1) * 4;
+                    int value = source != null ? ((source[cell >> 1] & 255) >> shift) & 15
+                            : level.getLightEngine().getLayerListener(LightLayer.SKY).getLightValue(new BlockPos(
+                                    chunk.real.getPos().getMinBlockX() + (cell & 15), y0 + (cell >> 8),
+                                    chunk.real.getPos().getMinBlockZ() + ((cell >> 4) & 15)));
+                    if (value != 0) { masked[cell >> 1] |= (byte) (value << shift); nonzero = true; }
                 }
             }
-            boolean nonzero = masked != null && !allZero(masked);
             present.set(s, nonzero); empty.set(s, !nonzero);
             if (nonzero) output.add(masked);
         }
         arrays.clear(); arrays.addAll(output);
     }
-    private static boolean allZero(byte[] data) { for (byte value : data) if (value != 0) return false; return true; }
+    private static BitSet visibleCells(ChunkView chunk, int section) {
+        BitSet outside = chunk.mask.visibleCells(section);
+        SectionState state = chunk.sections[section];
+        if (state == null || state.published.isEmpty()) return outside;
+        BitSet cells = (BitSet) outside.clone(); cells.or(state.published); return cells;
+    }
     private static void copyLight(ClientboundLightUpdatePacketData source, ClientboundLightUpdatePacketData target) {
         target.getSkyYMask().clear(); target.getSkyYMask().or(source.getSkyYMask());
         target.getEmptySkyYMask().clear(); target.getEmptySkyYMask().or(source.getEmptySkyYMask());
