@@ -38,16 +38,17 @@ public final class SurfaceProfiles {
 
     public static Mask create(ServerLevel level, LevelChunk chunk) {
         Raw center = raw(level, chunk);
-        int[] below = new int[256], bottom = center.bottom.clone();
-        for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) {
-            int height = center.top[z * 16 + x];
-            below[z * 16 + x] = Math.max(level.getMinY(), height - SKIN + 1);
+        Skin skin = exterior(level, chunk, center);
+        if (skin.mask == null) {
+            int[] below = new int[256];
+            for (int col = 0; col < 256; col++) below[col] = Math.max(level.getMinY(), center.top[col] - SKIN + 1);
+            skin.mask = new Mask(level, below, center.bottom, skin.exposed);
         }
-        return new Mask(level, below, bottom, exterior(level, chunk, center));
+        return skin.mask;
     }
 
     /** One lateral exterior layer; it never floods into a cave or lowers a whole column. */
-    private static BitSet[] exterior(ServerLevel level, LevelChunk chunk, Raw center) {
+    private static Skin exterior(ServerLevel level, LevelChunk chunk, Raw center) {
         LevelChunk[] adjacent = new LevelChunk[4]; Raw[] heights = new Raw[4]; long[] revisions = new long[4];
         for (int face = 0; face < 4; face++) {
             Direction side = SIDES[face];
@@ -55,7 +56,7 @@ public final class SurfaceProfiles {
             adjacent[face] = neighbor;
             if (neighbor != null) { heights[face] = raw(level, neighbor); revisions[face] = heights[face].revision; }
         }
-        if (center.skin != null && Arrays.equals(center.skin.neighbors, revisions)) return center.skin.exposed;
+        if (center.skin != null && Arrays.equals(center.skin.neighbors, revisions)) return center.skin;
         BitSet[] exposed = new BitSet[level.getSectionsCount()];
         for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) {
             int column = z * 16 + x, minTop = center.top[column], maxBottom = center.bottom[column];
@@ -72,7 +73,7 @@ public final class SurfaceProfiles {
             expose(level, chunk, center, adjacent, heights, exposed, x, z, upperStart, center.top[column]);
         }
         center.skin = new Skin(revisions, exposed);
-        return exposed;
+        return center.skin;
     }
 
     private static void expose(ServerLevel level, LevelChunk chunk, Raw center, LevelChunk[] adjacent, Raw[] heights,
@@ -166,7 +167,12 @@ public final class SurfaceProfiles {
             this.owner = owner; this.top = top; this.bottom = bottom; this.revision = revision;
         }
     }
-    private record Skin(long[] neighbors, BitSet[] exposed) {}
+    private static final class Skin {
+        final long[] neighbors;
+        final BitSet[] exposed;
+        Mask mask;
+        Skin(long[] neighbors, BitSet[] exposed) { this.neighbors = neighbors; this.exposed = exposed; }
+    }
 
     public static final class Mask {
         private final int[] below, bottom;
@@ -221,7 +227,7 @@ public final class SurfaceProfiles {
         public int section(int index) { return sections[index]; }
         int ceiling(int x, int z) { return below[((z & 15) << 4) | (x & 15)]; }
         boolean sameAs(Mask other) {
-            return Arrays.equals(below, other.below) && Arrays.equals(bottom, other.bottom) && Arrays.equals(exposed, other.exposed);
+            return this == other || Arrays.equals(below, other.below) && Arrays.equals(bottom, other.bottom) && Arrays.equals(exposed, other.exposed);
         }
     }
 }

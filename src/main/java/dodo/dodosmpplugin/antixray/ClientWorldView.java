@@ -37,11 +37,14 @@ public final class ClientWorldView {
     private final ServerLevel level;
     private final PalettedContainerFactory factory;
     private final WaypointVisibility waypoints;
+    private final java.util.function.Consumer<Packet<?>> waypointSender = this::send;
     private final Long2ObjectOpenHashMap<ChunkView> chunks = new Long2ObjectOpenHashMap<>();
     private final LongOpenHashSet pending = new LongOpenHashSet();
     private final LongOpenHashSet occluded = new LongOpenHashSet();
     private final int[] portalSamples = new int[10], portalScores = new int[10];
     private int sightRays;
+    private final int[] skyColumns = new int[256];
+    private final BlockPos.MutableBlockPos lightPosition = new BlockPos.MutableBlockPos();
     private boolean sightChanged;
     private final LongArrayFIFOQueue priority = new LongArrayFIFOQueue();
     private final LongArrayFIFOQueue queue = new LongArrayFIFOQueue();
@@ -95,6 +98,7 @@ public final class ClientWorldView {
         }
         int index = level.getSectionIndex(pos.getY());
         if (index < 0 || index >= chunk.sections.length) return;
+        chunk.rendered[index] = null;
         if (traversable(before) != traversable(after)) {
             sightChanged = true;
             if (chunk.sections[index] != null) enqueue(SectionPos.asLong(pos), true);
@@ -193,26 +197,41 @@ public final class ClientWorldView {
         }
         for (SectionState section : known.sections) if (section != null) section.publish();
         dirty.remove(real.getPos().toLong());
-        var fake = new LevelChunk(level, real.getPos());
+        var sections = new LevelChunkSection[real.getSections().length];
         for (int section = 0; section < real.getSections().length; section++) {
             LevelChunkSection source = real.getSection(section);
             int kind = known.mask.section(section);
             SectionState visibility = known.sections[section];
             if (kind == SurfaceProfiles.NONE || visibility != null && visibility.publishedFull || !source.getStates().maybeHas(state -> state != cover)) {
-                fake.getSections()[section] = source; continue;
+                sections[section] = source; continue;
             }
+            long revision = ((SectionRevision) source).dodo$revision();
+            int published = visibility == null ? 0 : visibility.publishedVersion;
+            Rendered cached = known.rendered[section];
+            if (cached != null && cached.source == source && cached.revision == revision && cached.mask == known.mask
+                    && cached.material == cover && cached.published == published && cached.section.getBiomes() == source.getBiomes()) {
+                sections[section] = cached.section;
+                continue;
+            }
+            LevelChunkSection target;
             if (kind == SurfaceProfiles.FULL && (visibility == null || visibility.published.isEmpty())) {
-                fake.getSections()[section] = new LevelChunkSection(coverPalette, source.getBiomes()); continue;
+                target = new LevelChunkSection(coverPalette, source.getBiomes());
+            } else {
+                target = new LevelChunkSection(coverPalette.copy(), source.getBiomes());
+                BitSet cells = visibleCells(known, section);
+                for (int cell = cells.nextSetBit(0); cell >= 0; cell = cells.nextSetBit(cell + 1)) {
+                    int x = cell & 15, y = cell >> 8, z = (cell >> 4) & 15;
+                    BlockState actual = source.getBlockState(x, y, z);
+                    if (actual != cover) target.setBlockState(x, y, z, actual, false);
+                }
             }
-            var target = new LevelChunkSection(coverPalette.copy(), source.getBiomes());
-            BitSet cells = visibleCells(known, section);
-            for (int cell = cells.nextSetBit(0); cell >= 0; cell = cells.nextSetBit(cell + 1)) {
-                int x = cell & 15, y = cell >> 8, z = (cell >> 4) & 15;
-                BlockState actual = source.getBlockState(x, y, z);
-                if (actual != cover) target.setBlockState(x, y, z, actual, false);
-            }
-            fake.getSections()[section] = target;
+            sections[section] = target;
+            known.rendered[section] = new Rendered(source, revision, known.mask, cover, published, target);
         }
+        // Supply all sections up front: do not allocate a disposable set of air
+        // sections/biome palettes only to replace every one of them immediately.
+        var fake = new LevelChunk(level, real.getPos(), UpgradeData.EMPTY, new net.minecraft.world.ticks.LevelChunkTicks<>(),
+                new net.minecraft.world.ticks.LevelChunkTicks<>(), 0L, sections, null, null);
         var packet = new ClientboundLevelChunkWithLightPacket(fake, level.getLightEngine(), new BitSet(), new BitSet());
         packet.getChunkData().getHeightmaps().putAll(original.getChunkData().getHeightmaps());
         var tags = ((AntiXrayChunkDataAccessor) packet.getChunkData()).dodo$getBlockEntities();
@@ -249,7 +268,7 @@ public final class ClientWorldView {
             wasEnabled = enabled; pending.clear(); occluded.clear(); queue.clear(); priority.clear(); surfaceChecks.clear(); lastCamera = null;
             dirty.addAll(chunks.keySet());
             if (enabled) for (ChunkView chunk : chunks.values()) {
-                java.util.Arrays.fill(chunk.sections, null);
+                java.util.Arrays.fill(chunk.sections, null); java.util.Arrays.fill(chunk.rendered, null);
             }
         }
         if (enabled && !surfaceChecks.isEmpty()) {
@@ -261,13 +280,13 @@ public final class ClientWorldView {
         }
         if (enabled) {
             BlockPos camera = BlockPos.containing(player.getCamera().getEyePosition());
-            if (lastCamera == null || !SectionPos.of(camera).equals(SectionPos.of(lastCamera)) || camera.distSqr(lastCamera) >= 1) {
+            if (lastCamera == null || (camera.getX() >> 4) != (lastCamera.getX() >> 4) || (camera.getY() >> 4) != (lastCamera.getY() >> 4) || (camera.getZ() >> 4) != (lastCamera.getZ() >> 4) || camera.distSqr(lastCamera) >= 1) {
                 retryOccluded();
                 seedCamera(camera);
             }
             if (sightChanged) { sightChanged = false; retryOccluded(); }
         }
-        waypoints.refresh(this::send);
+        waypoints.refresh(waypointSender);
     }
 
     private void retryOccluded() {
@@ -324,7 +343,7 @@ public final class ClientWorldView {
         int index = level.getSectionIndex(pos.minBlockY());
         SectionState state = chunk.sections[index];
         if (state == null) chunk.sections[index] = state = new SectionState();
-        int previousVisible = state.visible.cardinality(), previousOpen = state.open.cardinality();
+        int previousVisible = state.visibleCount, previousOpen = state.open.cardinality();
         int oldFaces = state.openFaces;
         LevelChunkSection source = chunk.real.getSection(index);
         SectionVisibility analysis = SectionVisibility.get(level, pos, source);
@@ -359,7 +378,8 @@ public final class ClientWorldView {
             }
         }
         if (blocked) occluded.add(pos.asLong()); else occluded.remove(pos.asLong());
-        if (state.visible.cardinality() != previousVisible) {
+        state.visibleCount = state.visible.cardinality();
+        if (state.visibleCount != previousVisible) {
             if (chunk.mask.section(index) == SurfaceProfiles.NONE || cover.getLightEmission() == 0 && !source.getStates().maybeHas(block -> block != cover)) state.publish();
             else dirty.add(chunk.real.getPos().toLong());
         }
@@ -484,13 +504,33 @@ public final class ClientWorldView {
             int y0 = (level.getMinSectionY() + s - 1) << 4;
             if (!cells.isEmpty() && (source != null || sky)) {
                 masked = new byte[2048];
-                for (int cell = cells.nextSetBit(0); cell >= 0; cell = cells.nextSetBit(cell + 1)) {
-                    int shift = (cell & 1) * 4;
-                    int value = source != null ? ((source[cell >> 1] & 255) >> shift) & 15
-                            : level.getLightEngine().getLayerListener(LightLayer.SKY).getLightValue(new BlockPos(
-                                    chunk.real.getPos().getMinBlockX() + (cell & 15), y0 + (cell >> 8),
-                                    chunk.real.getPos().getMinBlockZ() + ((cell >> 4) & 15)));
-                    if (value != 0) { masked[cell >> 1] |= (byte) (value << shift); nonzero = true; }
+                if (source != null) {
+                    // Copy visible runs directly; most cliff/ceiling runs contain
+                    // many adjacent cells. Preserve half-byte edges exactly.
+                    for (int begin = cells.nextSetBit(0); begin >= 0;) {
+                        int end = cells.nextClearBit(begin), first = begin;
+                        if ((first & 1) != 0) { masked[first >> 1] |= (byte) (source[first >> 1] & 240); first++; }
+                        int bytes = (end >> 1) - (first >> 1);
+                        if (bytes > 0) System.arraycopy(source, first >> 1, masked, first >> 1, bytes);
+                        if ((end & 1) != 0) masked[end >> 1] |= (byte) (source[end >> 1] & 15);
+                        begin = cells.nextSetBit(end);
+                    }
+                    nonzero = !allZero(masked);
+                } else {
+                    var listener = level.getLightEngine().getLayerListener(LightLayer.SKY);
+                    boolean implicitSky = listener.getDataLayerData(SectionPos.of(chunk.real.getPos(), level.getSectionYFromSectionIndex(s - 1))) == null;
+                    if (implicitSky) java.util.Arrays.fill(skyColumns, -1);
+                    for (int cell = cells.nextSetBit(0); cell >= 0; cell = cells.nextSetBit(cell + 1)) {
+                        int shift = (cell & 1) * 4;
+                        int value;
+                        if (implicitSky && skyColumns[cell & 255] >= 0) value = skyColumns[cell & 255];
+                        else {
+                            value = listener.getLightValue(lightPosition.set(chunk.real.getPos().getMinBlockX() + (cell & 15),
+                                    y0 + (cell >> 8), chunk.real.getPos().getMinBlockZ() + ((cell >> 4) & 15)));
+                            if (implicitSky) skyColumns[cell & 255] = value;
+                        }
+                        if (value != 0) { masked[cell >> 1] |= (byte) (value << shift); nonzero = true; }
+                    }
                 }
             }
             present.set(s, nonzero); empty.set(s, !nonzero);
@@ -498,11 +538,17 @@ public final class ClientWorldView {
         }
         arrays.clear(); arrays.addAll(output);
     }
+    private static boolean allZero(byte[] values) { for (byte value : values) if (value != 0) return false; return true; }
+
     private static BitSet visibleCells(ChunkView chunk, int section) {
         BitSet outside = chunk.mask.visibleCells(section);
         SectionState state = chunk.sections[section];
         if (state == null || state.published.isEmpty()) return outside;
-        BitSet cells = (BitSet) outside.clone(); cells.or(state.published); return cells;
+        if (state.combinedMask != chunk.mask || state.combinedVersion != state.publishedVersion) {
+            state.combinedMask = chunk.mask; state.combinedVersion = state.publishedVersion;
+            state.combined = (BitSet) outside.clone(); state.combined.or(state.published);
+        }
+        return state.combined;
     }
     private static void copyLight(ClientboundLightUpdatePacketData source, ClientboundLightUpdatePacketData target) {
         target.getSkyYMask().clear(); target.getSkyYMask().or(source.getSkyYMask());
@@ -518,14 +564,25 @@ public final class ClientWorldView {
         final LevelChunk real;
         SurfaceProfiles.Mask mask;
         final SectionState[] sections = new SectionState[level.getSectionsCount()];
+        final Rendered[] rendered = new Rendered[level.getSectionsCount()];
         ChunkView(LevelChunk real, SurfaceProfiles.Mask mask) { this.real = real; this.mask = mask; }
     }
+    private record Rendered(LevelChunkSection source, long revision, SurfaceProfiles.Mask mask, BlockState material,
+                            int published, LevelChunkSection section) {}
+
     private static final class SectionState {
         SectionVisibility analysis;
         final BitSet components = new BitSet(), open = new BitSet(), visible = new BitSet(), published = new BitSet();
-        int openFaces;
+        int openFaces, publishedVersion, visibleCount, publishedCount;
         boolean publishedFull;
-        void publish() { published.or(visible); publishedFull = published.cardinality() == 4096; }
+        SurfaceProfiles.Mask combinedMask;
+        int combinedVersion;
+        BitSet combined;
+        void publish() {
+            if (publishedCount == visibleCount) return;
+            published.or(visible); publishedCount = visibleCount; publishedVersion++;
+            publishedFull = publishedCount == 4096;
+        }
     }
 
 }

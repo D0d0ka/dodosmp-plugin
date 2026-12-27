@@ -32,13 +32,13 @@ public final class AntiXrayFeature implements DodoFeature {
 
     @Override
     public void register() {
-        DodosmpPlugin.LOGGER.info("[DodoSMP] Anti-xray: cached exterior skin + sight-gated sections (v7).");
+        DodosmpPlugin.LOGGER.info("[DodoSMP] Anti-xray: cached sections + shared surfaces + bulk light packing (v8).");
         // Register even when disabled so the admin toggle also works at runtime.
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> VIEWS.remove(handler.player));
         ServerLifecycleEvents.SERVER_STOPPED.register(server -> { VIEWS.clear(); SurfaceProfiles.clear(); dodo.dodosmpplugin.antixray.SectionVisibility.clear(); });
         ServerTickEvents.START_SERVER_TICK.register(server -> resetBudgets());
         ServerTickEvents.END_SERVER_TICK.register(server -> {
-            VIEWS.keySet().removeIf(player -> !server.getPlayerList().getPlayers().contains(player));
+            VIEWS.keySet().removeIf(player -> server.getPlayerList().getPlayer(player.getUUID()) != player);
             var views = new ArrayList<>(VIEWS.values());
             if (views.isEmpty()) return;
             long deadline = System.nanoTime() + 3_000_000L;

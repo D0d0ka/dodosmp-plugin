@@ -37,7 +37,7 @@ public final class SectionVisibility {
     public static SectionVisibility get(ServerLevel level, SectionPos pos, LevelChunkSection section) {
         var cache = CACHE.computeIfAbsent(level, key -> new Long2ObjectLinkedOpenHashMap<>());
         Cached cached = cache.getAndMoveToLast(pos.asLong());
-        if (cached != null && cached.owner.get() == section) return cached.visibility;
+        if (cached != null && cached.owner.get() == section && cached.revision == ((SectionRevision) section).dodo$revision()) return cached.visibility;
         if (section.hasOnlyAir() || !section.getStates().maybeHas(state -> !ClientWorldView.traversable(state))) return OPEN;
         if (!section.getStates().maybeHas(ClientWorldView::traversable)) return CLOSED;
         Workspace work = WORK.get();
@@ -57,7 +57,7 @@ public final class SectionVisibility {
         offsets[components + 1] = count;
         var result = new SectionVisibility(labels, Arrays.copyOf(cells, count),
                 Arrays.copyOf(offsets, components + 2), Arrays.copyOf(faces, components + 1));
-        cache.putAndMoveToLast(pos.asLong(), new Cached(new WeakReference<>(section), result));
+        cache.putAndMoveToLast(pos.asLong(), new Cached(new WeakReference<>(section), ((SectionRevision) section).dodo$revision(), result));
         while (cache.size() > MAX_CACHE) cache.removeFirst();
         return result;
     }
@@ -95,7 +95,7 @@ public final class SectionVisibility {
         };
     }
 
-    private record Cached(WeakReference<LevelChunkSection> owner, SectionVisibility visibility) {}
+    private record Cached(WeakReference<LevelChunkSection> owner, long revision, SectionVisibility visibility) {}
     private static final class Workspace {
         final boolean[] closed = new boolean[4096];
         final int[] queue = new int[4096];

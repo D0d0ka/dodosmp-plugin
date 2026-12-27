@@ -128,6 +128,18 @@ to eight bulk chunk updates per tick across all players, at most four per player
 turn. Initial vanilla chunk sending is not throttled. Light packets preserve
 surface data and mask unknown underground cells without starting discovery work.
 
+The optimized packet path reuses immutable masked sections until their source,
+visibility, surface profile, material or biome container changes. Section mutation
+stamps invalidate snapshots even for direct `LevelChunkSection` writes and packet
+reads. Snapshots leave memory when the client forgets the chunk; shared surface
+masks and component caches remain bounded. Initial chunk encoding supplies the
+finished sections directly, without allocating an unused set of air sections.
+
+Light packets copy visible byte runs with exact nibble boundaries. Implicit sky
+light is queried once per horizontal column in sections without stored sky data;
+explicit light sections retain vanilla's individual values. Published-cell unions
+are reused until visibility changes. Online-player cleanup uses UUID lookups.
+
 Large views can still take multiple ticks to discover and publish. These limits
 cover discovery work and packet counts; chunk generation, packet serialization
 and other mods still cost CPU. Biomes, maps, sounds and custom packets from other
@@ -146,16 +158,23 @@ bulk section reveals, visible caves over 100 blocks away, distant tiny skylights
 bent tunnels and movement retries, mountain faces and ice spikes with black
 concrete (including initial packets, lighting and neighbor-cache changes), frozen
 lakes, End islands, dimension settings and admin commands, player-specific data,
-lighting, updates, cache invalidation, toggles, unloading and bounded/idle work.
+lighting, updates, direct section mutation/replacement, exact packed and implicit
+skylight, cache invalidation, toggles, unloading and bounded/idle work.
 It is not included in the production JAR.
-Results: `build/test-results/gametest.xml`. An optional eight-chunk cave benchmark:
+Results: `build/test-results/gametest.xml`. Optional performance benchmarks:
 
 ```bash
-./gradlew runGameTest -PantiXrayBenchmark=sections-v7
+./gradlew runGameTest -PantiXrayBenchmark=opt-v8
 ```
 
-Timings: `build/reports/antixray/sections-v7.json`. Restart the server after replacing
-the JAR; the new anti-xray startup message ends with `(v7)`. Reconnect clients when
+The quick cave timing is `build/reports/antixray/opt-v8.json`. The repeated benchmark
+writes `perf-opt-v8.json` (five warmups, thirteen measured samples, median/p95 time
+and allocated bytes for stone and black concrete) and `perf-opt-v8.jfr`. It covers
+eight initial chunks, discovery, eight resends, 32 light packets and 100 idle turns.
+These are local synthetic workloads, not a Raspberry Pi TPS guarantee.
+
+Restart the server after replacing the JAR; the new anti-xray startup message ends
+with `(v8)`. Reconnect clients when
 testing a fix: previously transmitted terrain can remain in a client's memory.
 
 ## Anti-cheat

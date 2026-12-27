@@ -11,6 +11,7 @@
 		"ScytheEnchantmentMixin",
 		"AntiXrayPacketMixin",
 		"AntiXrayWorldMixin",
+		"AntiXraySectionMixin",
 		"AntiXrayChunkDataAccessor",
 		"AntiXrayBlockEntityInfoAccessor",
 		"AntiXrayTrackedEntityMixin",

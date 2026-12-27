@@ -234,7 +234,7 @@ public final class AntiXrayTests {
         test.assertTrue(first.component(8 * 256 + 8 * 16) != 0 && first.component(8 * 256 + 8 * 16) == first.component(8 * 256 + 8 * 16 + 15), "Air tunnel connects the exact opposite cells");
         long builds = SectionVisibility.mixedBuilds();
         test.assertTrue(SectionVisibility.get(level, pos, section) == first && SectionVisibility.mixedBuilds() == builds, "Mixed connectivity is shared and cached");
-        section.setBlockState(7, 8, 8, Blocks.STONE.defaultBlockState()); SectionVisibility.changed(level, pos.asLong());
+        section.setBlockState(7, 8, 8, Blocks.STONE.defaultBlockState());
         var split = SectionVisibility.get(level, pos, section);
         test.assertTrue(split.component(8 * 256 + 8 * 16) != split.component(8 * 256 + 8 * 16 + 15), "Changed walls invalidate exact components");
         for (Direction face : Direction.values()) for (int slot = 0; slot < 256; slot++) {
@@ -463,6 +463,138 @@ public final class AntiXrayTests {
         System.out.println("[AntiXrayBenchmark] " + json); test.succeed();
     }
 
+    @GameTest(maxTicks = 100)
+    public void cachedPacketTracksDirectSectionChanges(GameTestHelper test) {
+        var config = DodoConfig.getInstance(); String old = config.getAntiXrayBlock("minecraft:overworld");
+        try {
+            config.setAntiXrayBlock("minecraft:overworld", "minecraft:black_concrete");
+            Arena a = new Arena(test, 3, false); exposeNorth(a, 2); Observer observer = observer(a.level, a.eye);
+            var view = AntiXrayFeature.view(observer.player); register(a, view, 0); register(a, view, 1);
+            var first = register(a, view, 2);
+            BlockPos face = new BlockPos(a.parts[2].getPos().getMinBlockX() + 8, 112, a.z);
+            test.assertTrue(read(a.level, first, face).is(Blocks.STONE), "Initial cached exterior is stone");
+            var section = a.parts[2].getSection(a.level.getSectionIndex(112));
+            section.setBlockState(8, 0, 0, Blocks.DIAMOND_ORE.defaultBlockState());
+            var second = register(a, view, 2);
+            test.assertTrue(read(a.level, second, face).is(Blocks.DIAMOND_ORE), "Even direct section writes invalidate the cached packet section");
+            test.assertTrue(read(a.level, first, face).is(Blocks.STONE), "Rebuilding a cache never mutates an earlier player's packet");
+            test.assertTrue(read(a.level, second, a.chest).is(Blocks.BLACK_CONCRETE) && !hasTag(second, a.chest), "Cache reuse preserves hidden blocks and NBT");
+            // Replacing a section object also invalidates its snapshot.
+            var replacement = section.copy(); replacement.setBlockState(8, 0, 0, Blocks.GOLD_ORE.defaultBlockState());
+            a.parts[2].getSections()[a.level.getSectionIndex(112)] = replacement;
+            test.assertTrue(read(a.level, register(a, view, 2), face).is(Blocks.GOLD_ORE), "Section replacement cannot reuse stale geometry");
+        } finally { config.setAntiXrayBlock("minecraft:overworld", old); }
+        test.succeed();
+    }
+
+    @GameTest(maxTicks = 100)
+    public void implicitSkyAndPackedLightMatchVanilla(GameTestHelper test) {
+        Arena a = new Arena(test, 3, false); exposeNorth(a, 2); Observer observer = observer(a.level, a.eye);
+        var view = AntiXrayFeature.view(observer.player); registerAll(a, view);
+        var empty = new ClientboundLightUpdatePacket(a.parts[2].getPos(), a.level.getLightEngine(), new BitSet(), new BitSet());
+        var masked = (ClientboundLightUpdatePacket) view.filter(empty);
+        int tx = a.parts[2].getPos().getMinBlockX(); var listener = a.level.getLightEngine().getLayerListener(net.minecraft.world.level.LightLayer.SKY);
+        for (int cell = 0; cell < 4096; cell++) {
+            BlockPos pos = new BlockPos(tx + (cell & 15), 112 + (cell >> 8), a.z + ((cell >> 4) & 15));
+            int expected = view.shown(pos) ? listener.getLightValue(pos) : 0;
+            test.assertTrue(skyLight(a.level, masked.getLightData(), pos) == expected, "Implicit skylight agrees with vanilla at every visible cell");
+        }
+        var patterned = uniformLight(a, 2, 0);
+        for (byte[] values : patterned.getLightData().getSkyUpdates()) for (int i = 0; i < values.length; i++) values[i] = (byte) ((i * 13 + 7) & 255);
+        var packed = (ClientboundLightUpdatePacket) view.filter(patterned);
+        for (int cell = 0; cell < 4096; cell++) {
+            BlockPos pos = new BlockPos(tx + (cell & 15), 112 + (cell >> 8), a.z + ((cell >> 4) & 15));
+            int expected = view.shown(pos) ? skyLight(a.level, patterned.getLightData(), pos) : 0;
+            test.assertTrue(skyLight(a.level, packed.getLightData(), pos) == expected, "Packed visible runs preserve both nibbles and mask hidden cells");
+        }
+        test.succeed();
+    }
+
+    /** Optional repeatable benchmark: same packets/world, warmup excluded, no timing assertions. */
+    @GameTest(maxTicks = 200)
+    public void performanceBenchmark(GameTestHelper test) throws Exception {
+        String label = System.getProperty("dodosmp.antixray.benchmark");
+        if (label == null) { test.succeed(); return; }
+        var directory = java.nio.file.Path.of(System.getProperty("dodosmp.antixray.benchmark-dir"));
+        java.nio.file.Files.createDirectories(directory);
+        var config = DodoConfig.getInstance(); String old = config.getAntiXrayBlock("minecraft:overworld");
+        var report = new java.util.LinkedHashMap<String, Object>();
+        var memory = (com.sun.management.ThreadMXBean) java.lang.management.ManagementFactory.getThreadMXBean();
+        memory.setThreadAllocatedMemoryEnabled(true); long thread = Thread.currentThread().threadId();
+        Arena a = benchmarkArena(test);
+        ClientboundLevelChunkWithLightPacket[] originals = new ClientboundLevelChunkWithLightPacket[8];
+        for (int i = 0; i < 8; i++) {
+            originals[i] = packet(a, i);
+            var target = originals[i].getLightData(); var fixed = uniformLight(a, i, 11).getLightData();
+            target.getSkyYMask().clear(); target.getSkyYMask().or(fixed.getSkyYMask());
+            target.getBlockYMask().clear(); target.getBlockYMask().or(fixed.getBlockYMask());
+            target.getEmptySkyYMask().clear(); target.getEmptyBlockYMask().clear();
+            target.getSkyUpdates().clear(); target.getSkyUpdates().addAll(fixed.getSkyUpdates());
+            target.getBlockUpdates().clear(); target.getBlockUpdates().addAll(fixed.getBlockUpdates());
+        }
+        var lightPacket = uniformLight(a, 3, 11);
+        try (var recording = new jdk.jfr.Recording()) {
+            recording.enable("jdk.ExecutionSample").withPeriod(java.time.Duration.ofMillis(1));
+            recording.enable("jdk.ObjectAllocationSample").with("throttle", "200/s"); recording.start();
+            for (String material : new String[]{"stone", "black_concrete"}) {
+                config.setAntiXrayBlock("minecraft:overworld", "minecraft:" + material);
+                String[] names = {"initial8", "discovery8", "resend8", "light32", "idle100"};
+                double[][] times = new double[names.length][13], bytes = new double[names.length][13];
+                for (int iteration = -5; iteration < 13; iteration++) {
+                    Observer observer = observer(a.level, a.eye); var view = AntiXrayFeature.view(observer.player);
+                    for (int phase = 0; phase < names.length; phase++) {
+                        long allocated = memory.getThreadAllocatedBytes(thread), start = System.nanoTime();
+                        switch (phase) {
+                            case 0 -> { for (var original : originals) view.filter(original); }
+                            case 1 -> drain(view);
+                            case 2 -> { for (int i = 0; i < 8; i++) view.filter(originals[3]); }
+                            case 3 -> { for (int i = 0; i < 32; i++) view.filter(lightPacket); }
+                            case 4 -> { for (int i = 0; i < 100; i++) step(view, 64); }
+                        }
+                        long elapsed = System.nanoTime() - start, used = memory.getThreadAllocatedBytes(thread) - allocated;
+                        if (iteration >= 0) { times[phase][iteration] = elapsed / 1e6; bytes[phase][iteration] = used; }
+                    }
+                    test.assertTrue(view.shown(new BlockPos(a.parts[7].getPos().getMinBlockX() + 8, 82, a.z + 8)), "Benchmark retains far-cave discovery");
+                }
+                var metrics = new java.util.LinkedHashMap<String, Object>();
+                for (int phase = 0; phase < names.length; phase++) {
+                    Arrays.sort(times[phase]); Arrays.sort(bytes[phase]);
+                    metrics.put(names[phase], java.util.Map.of("medianMs", times[phase][6], "p95Ms", times[phase][12], "medianBytes", bytes[phase][6]));
+                }
+                report.put(material, metrics);
+            }
+            recording.stop(); recording.dump(directory.resolve("perf-" + label + ".jfr"));
+        } finally { config.setAntiXrayBlock("minecraft:overworld", old); }
+        String json = new com.google.gson.GsonBuilder().setPrettyPrinting().create().toJson(report);
+        java.nio.file.Files.writeString(directory.resolve("perf-" + label + ".json"), json);
+        System.out.println("[AntiXrayPerformance] " + new com.google.gson.Gson().toJson(report));
+        test.succeed();
+    }
+
+    private static Arena benchmarkArena(GameTestHelper test) {
+        var level = test.getLevel(); var factory = PalettedContainerFactory.create(level.registryAccess());
+        ChunkPos first = new ChunkPos(65_536, 65_536);
+        // Isolated from all game-test structures: identical solid floor, empty
+        // surrounding sky and biome palettes regardless of random test placement.
+        for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 8; dx++) {
+            var chunk = level.getChunk(first.x + dx, first.z + dz);
+            for (int y = level.getMinY(); y < level.getMaxY(); y += 16) {
+                chunk.getSections()[level.getSectionIndex(y)] = y < 64
+                        ? new LevelChunkSection(new PalettedContainer<>(Blocks.STONE.defaultBlockState(), factory.blockStatesStrategy()), factory.createForBiomes())
+                        : new LevelChunkSection(factory);
+            }
+            Heightmap.primeHeightmaps(chunk, EnumSet.allOf(Heightmap.Types.class));
+        }
+        return new Arena(test, 8, true, first);
+    }
+
+    private static void exposeNorth(Arena a, int part) {
+        var neighbor = a.level.getChunk(a.parts[part].getPos().x, a.parts[part].getPos().z - 1);
+        for (int y = 64; y < a.level.getMaxY(); y++) for (int x = 0; x < 16; x++)
+            neighbor.getSection(a.level.getSectionIndex(y)).setBlockState(x, y & 15, 15, Blocks.AIR.defaultBlockState(), false);
+        Heightmap.primeHeightmaps(neighbor, EnumSet.allOf(Heightmap.Types.class)); SurfaceProfiles.clear();
+    }
+
     private static void step(ClientWorldView view, int nodes) { AntiXrayFeature.discoveryBudget().reset(1_000_000_000L, nodes); view.prepareTick(); view.refresh(Long.MAX_VALUE); }
     private static void drain(ClientWorldView view) {
         for (int i = 0; i < 200; i++) { step(view, 64); if (!view.hasPendingWork()) return; }
@@ -487,8 +619,11 @@ public final class AntiXrayTests {
         final ServerLevel level; final PalettedContainerFactory factory; final LevelChunk[] parts;
         final int x, z; final BlockPos eye, chest, pocket;
         Arena(GameTestHelper test, int count, boolean open) {
+            this(test, count, open, test.getLevel().getChunkAt(test.absolutePos(BlockPos.ZERO)).getPos());
+        }
+        Arena(GameTestHelper test, int count, boolean open, ChunkPos first) {
             level = test.getLevel(); factory = PalettedContainerFactory.create(level.registryAccess());
-            ChunkPos first = level.getChunkAt(test.absolutePos(BlockPos.ZERO)).getPos(); x = first.getMinBlockX(); z = first.getMinBlockZ();
+            x = first.getMinBlockX(); z = first.getMinBlockZ();
             parts = new LevelChunk[count];
             for (int i = 0; i < count; i++) {
                 LevelChunk chunk = level.getChunk(first.x + i, first.z); parts[i] = chunk;
@@ -542,6 +677,12 @@ public final class AntiXrayTests {
             data.getBlockYMask().set(s); data.getBlockUpdates().add(raw); data.getSkyYMask().set(s); data.getSkyUpdates().add(raw);
         }
         return packet;
+    }
+    private static int skyLight(ServerLevel level, ClientboundLightUpdatePacketData data, BlockPos pos) {
+        int section = level.getSectionIndex(pos.getY()) + 1; if (!data.getSkyYMask().get(section)) return 0;
+        byte[] raw = data.getSkyUpdates().get(data.getSkyYMask().get(0, section).cardinality());
+        int cell = ((pos.getY() & 15) << 8) | ((pos.getZ() & 15) << 4) | (pos.getX() & 15);
+        return ((raw[cell >> 1] & 255) >> ((cell & 1) * 4)) & 15;
     }
     private static int light(ServerLevel level, ClientboundLightUpdatePacketData data, BlockPos pos) {
         int section = level.getSectionIndex(pos.getY()) + 1; if (!data.getBlockYMask().get(section)) return 0;
