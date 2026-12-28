@@ -263,6 +263,8 @@ public final class CombatLogTests {
             }
         };
         new ServerGamePacketListenerImpl(level.getServer(), connection, player, CommonListenerCookie.createInitial(profile, false));
+        // Real clients acknowledge loading before PvP damage is accepted in 1.21.11.
+        player.connection.handleAcceptPlayerLoad(new net.minecraft.network.protocol.game.ServerboundPlayerLoadedPacket());
         var pos = test.absolutePos(new BlockPos(1, 3, 1));
         player.setPos(pos.getX() + offset, pos.getY(), pos.getZ());
         player.setGameMode(GameType.SURVIVAL);

@@ -1,5 +1,95 @@
 # dodosmp plugin
 
+## Server optimization
+
+The `optimization` module is enabled by default and includes:
+
+- **Health indicator entity index:** load/unload events maintain a per-world list
+  of living entities. Health indicators still update every server tick, but no
+  longer scan dropped items, XP orbs, projectiles and their own text displays.
+  The index follows chunk unloads, removals and dimension changes, and is cleared
+  on world unload/server stop. It stays current while disabled for instant toggles.
+- **Brewing stand array reuse:** reuse the previous three-bottle occupancy array
+  when the live slots still match. Slot contents are checked every tick, including
+  in-place stack mutations. Changes use vanilla's fresh-array path; brewing,
+  fuel, bottle visuals and live vodka toggles keep their original timing.
+- **Hopper pickup geometry cache:** each stationary vanilla block hopper reuses
+  its immutable translated pickup AABB. Shape and position are checked before
+  reuse. Item/entity query results are never cached: new, moved and removed items
+  are visible immediately, with identical query order. Minecarts and custom hopper
+  subclasses keep the original geometry path. Transfer cooldowns, sided inventory
+  access, output selection and redstone locks are untouched.
+- **XP orb consolidation:** nearby orbs merge across vanilla's entity-ID groups,
+  as described below.
+
+Nearby XP orbs with the same
+per-pickup value can merge across vanilla's 40 entity-ID groups. This reduces
+entity ticking and tracking in dense XP farms without extra world scans. It uses
+vanilla's existing 0.5-block bounding-box expansion and once-per-20-tick merge
+scan, merging up to 1024 orb counts per entity. Different XP values, damaged
+versus healthy orbs, and named/tagged or subclassed orbs are kept separate.
+
+Total XP, the two-tick pickup cooldown, individual Mending calculations, and
+vanilla Count save/load stay intact. Merging keeps vanilla's younger orb age;
+individual orb positions, visuals and XP distribution between nearby players can
+change, as with vanilla merging. Spawn-time merging remains vanilla. This module
+does not change mob AI, spawning, redstone, random ticks, chunk loading, item
+drops, combat, or attribute swapping. Benefits depend on entity counts and the
+number of active hoppers/brewing stands; these changes do not fix every TPS
+bottleneck.
+
+Toggle immediately with `/dodosmpplugin enable optimization` or
+`/dodosmpplugin disable optimization`. Each optimization also has an independent
+setting (all default to `false`):
+
+| Setting | When `true` |
+| --- | --- |
+| `optimization_disable_xp_merge` | Restore vanilla XP merge groups |
+| `optimization_disable_health_index` | Restore scanning all entities for health indicators |
+| `optimization_disable_brewing_reuse` | Restore vanilla bottle-array allocation |
+| `optimization_disable_hopper_box_cache` | Restore vanilla pickup-box allocation |
+
+For example: `/dodosmpplugin settings set optimization_disable_brewing_reuse true`.
+No reload/restart is needed. Already merged orbs keep their XP when disabled and
+continue to be collected normally. Vanilla clients need no mod.
+
+Regression tests compare enabled/disabled paths for every brewing/transfer tick,
+all eight bottle occupancy patterns, live item movement, moving hopper minecarts,
+entity unload/reload and dimension changes. A warmed allocation check measures
+20,000 unchanged brewing ticks and hopper queries when JVM allocation counters
+are available; it checks memory allocation rather than asserting machine-specific
+TPS or timing gains.
+
+## Fishing stasis
+
+The `fishing_stasis` module is enabled by default. Each cast binds its fishing rod
+to that specific bobber using item custom data. Changing dimension or traversing
+an End Gateway leaves a persistent free bobber behind. Simply moving more than
+32 blocks away, including ordinary same-dimension teleports, removes the bobber
+as usual. Bobbers hooked onto entities are removed when changing dimension or
+traversing a gateway; they never become persistent stasis hooks. Short travel
+keeps normal fishing behavior: putting the rod away can still remove a nearby bobber.
+
+Use a different rod for each additional stasis chamber. Right-clicking a bound
+rod removes only its own bobber, releasing its pressure plate. You can hand that
+rod to another player so they can activate your chamber; the ender pearl still
+belongs to its original owner. A released rod can cast again on its next use.
+
+Persistent bobbers survive chunk unload/reload and normal server restarts, with
+no permanent chunk-loading ticket. Reeling an unloaded bobber temporarily loads
+its chunk so pressure plates, redstone and pearls can tick. On the owner's next
+join, ordinary bobbers are released the same way, allowing their stasis circuits
+to bring the player back. Bobbers on **gold (light weighted) pressure plates**
+stay in place on rejoin; their bound rods can still release them explicitly.
+The plate exception is checked against the actual block when the chunk loads.
+
+Toggle with `/dodosmpplugin enable fishing_stasis` or
+`/dodosmpplugin disable fishing_stasis`. Disabling removes persistent bobbers as
+their chunks tick. Existing attribute swapping and normal pearl landing rules
+remain in effect. Vanilla clients need no mod; a distant bobber's rendering still
+depends on the client tracking its owner, while its server pressure-plate behavior
+is independent of that rendering and network latency.
+
 ## Setup
 
 For setup instructions, please see the [Fabric Documentation page](https://docs.fabricmc.net/develop/getting-started/creating-a-project#setting-up) related to the IDE that you are using.

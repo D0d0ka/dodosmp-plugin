@@ -19,9 +19,7 @@ import net.minecraft.world.entity.LivingEntity;
 import org.joml.Quaternionf;
 import org.joml.Vector3f;
 
-import java.util.ArrayList;
 import java.util.IdentityHashMap;
-import java.util.List;
 import java.util.Map;
 
 public final class HealthIndicatorFeature implements DodoFeature {
@@ -66,13 +64,9 @@ public final class HealthIndicatorFeature implements DodoFeature {
         }
 
         for (ServerLevel level : server.getAllLevels()) {
-            List<LivingEntity> livingEntities = new ArrayList<>();
-            for (Entity entity : level.getAllEntities()) {
-                if (entity instanceof LivingEntity living && shouldShow(living)) {
-                    livingEntities.add(living);
-                }
+            for (LivingEntity living : OptimizationFeature.healthIndicatorCandidates(level)) {
+                if (shouldShow(living)) update(living);
             }
-            livingEntities.forEach(HealthIndicatorFeature::update);
         }
 
         var iterator = INDICATORS.entrySet().iterator();

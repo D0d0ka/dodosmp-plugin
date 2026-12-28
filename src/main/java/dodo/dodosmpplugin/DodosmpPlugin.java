@@ -11,6 +11,8 @@ import dodo.dodosmpplugin.feature.AntiXrayFeature;
 import dodo.dodosmpplugin.feature.AntiCheatFeature;
 import dodo.dodosmpplugin.feature.HealthIndicatorFeature;
 import dodo.dodosmpplugin.feature.CombatLogFeature;
+import dodo.dodosmpplugin.feature.FishingStasisFeature;
+import dodo.dodosmpplugin.feature.OptimizationFeature;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.minecraft.resources.Identifier;
@@ -47,7 +49,9 @@ public class DodosmpPlugin implements ModInitializer {
                 new AntiXrayFeature(),
                 new AntiCheatFeature(),
                 new HealthIndicatorFeature(),
-                new CombatLogFeature()
+                new CombatLogFeature(),
+                new FishingStasisFeature(),
+                new OptimizationFeature()
         );
 
         // Registreeri kõik feature'id (igaüks kontrollib ise, kas on config-is lubatud)

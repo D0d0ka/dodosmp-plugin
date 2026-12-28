@@ -19,7 +19,6 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.projectile.FishingHook;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.Items;
 import net.minecraft.world.item.component.CustomData;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.world.level.ChunkPos;
@@ -60,12 +59,18 @@ public final class FishingStasisFeature implements DodoFeature {
 
     public static void checkDeparture(ServerPlayer player) {
         FishingHook hook = player.fishing;
-        if (enabled() && hook != null && !hook.isRemoved()
-                && (hook.level() != player.level() || hook.distanceToSqr(player) > 1024.0)) detach(hook, player);
+        if (!enabled() || hook == null || hook.isRemoved()) return;
+        if (hook.level() != player.level()) detach(hook, player);
+        else if (hook.distanceToSqr(player) > 1024.0) hook.discard();
     }
 
     public static void detach(FishingHook hook, ServerPlayer owner) {
         if (!enabled() || hook.isRemoved() || !(hook.level() instanceof ServerLevel level)) return;
+        // Entity hooks retain normal lifetime rules, including when their owner uses a portal.
+        if (hook.getHookedIn() != null) {
+            hook.discard();
+            return;
+        }
         ((StasisHook) hook).dodo$setDetached(true);
         if (owner.fishing == hook) owner.fishing = null;
         var old = data(level.getServer()).get(hook.getUUID());
@@ -82,6 +87,8 @@ public final class FishingStasisFeature implements DodoFeature {
         FishingHook hook = binding == null ? null : LOADED.get(binding);
         var saved = binding == null ? null : data(user.level().getServer()).get(binding);
         if (saved != null || (hook != null && !hook.isRemoved())) {
+            // Preserve all vanilla loot, durability, sounds and game events for the current cast.
+            if (saved == null && hook == user.fishing) return false;
             int damage;
             if (saved != null) {
                 requestRelease(user.level().getServer(), saved, StasisData.REEL);

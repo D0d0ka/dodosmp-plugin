@@ -13,6 +13,7 @@ import dodo.dodosmpplugin.DodoConfig;
 import dodo.dodosmpplugin.DodoFeature;
 import dodo.dodosmpplugin.feature.AntiXrayFeature;
 import dodo.dodosmpplugin.feature.CombatLogFeature;
+import dodo.dodosmpplugin.feature.OptimizationFeature;
 import net.minecraft.commands.CommandBuildContext;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
@@ -37,6 +38,10 @@ public class DodoCommand {
     // Teadaolevad seaded koos kirjelduse ja vaikeväärtusega
     private static final Map<String, String> KNOWN_SETTINGS = new LinkedHashMap<>();
     static {
+        KNOWN_SETTINGS.put(OptimizationFeature.DISABLE_XP_MERGE, "Lülitab optimeerimismooduli XP-orbide tõhusama koondamise välja");
+        KNOWN_SETTINGS.put(OptimizationFeature.DISABLE_HEALTH_INDEX, "Lülitab elunäitude elusolendite indeksi välja");
+        KNOWN_SETTINGS.put(OptimizationFeature.DISABLE_BREWING_REUSE, "Lülitab pruulimisaluste muutumatu pudeliseisu massiivi taaskasutuse välja");
+        KNOWN_SETTINGS.put(OptimizationFeature.DISABLE_HOPPER_BOX_CACHE, "Lülitab hopper'ite korjamisala geomeetria vahemälu välja");
         KNOWN_SETTINGS.put(CombatLogFeature.DURATION, "Combat tag duration in seconds (1–3600, default 30)");
         KNOWN_SETTINGS.put(CombatLogFeature.MAX_DISTANCE, "Maximum horizontal X/Z distance from an opponent in blocks (Y ignored; 0 = unrestricted, default 0)");
         KNOWN_SETTINGS.put("auto_reload", "Jooksutab /reload automaatselt, kui crafting feature'i toggledatakse");
