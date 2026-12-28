@@ -4,6 +4,8 @@
 	"compatibilityLevel": "JAVA_21",
 	"mixins": [
 		"ExampleMixin",
+		"CombatLogEnderpearlMixin",
+		"CombatLogPearlLandingMixin",
 		"PotionBrewingMixin",
 		"RecipeManagerMixin",
 		"ScytheLivingEntityMixin",
@@ -18,6 +20,7 @@
 		"AntiXrayTrackedEntityAccessor",
 		"AntiXrayChunkMapMixin",
 		"AntiCheatGameModeMixin",
+		"AntiCheatBlockItemMixin",
 		"AntiCheatPacketMixin",
 		"AntiCheatPlayerMixin",
 		"HealthIndicatorDisplayAccessor",

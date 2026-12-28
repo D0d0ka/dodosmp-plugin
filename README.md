@@ -41,6 +41,8 @@ Knockback levels strengthen this upward pull. Vanilla ground lift is retained
 as a minimum; level or lower attackers keep the usual reversed horizontal hit.
 Knockback can be applied to hoes using an enchanted book at an anvil or through
 enchanting. Other tools and projectile hits keep their normal behavior.
+For shield blocking, scythe melee hits count as coming from the opposite direction:
+the defender must face away from the attacker with their shield raised to block them.
 
 Use `/dodosmpplugin disable scythe` or `/dodosmpplugin enable scythe` to toggle
 the feature. Held/inventory hoes update on the next server tick; stored hoes
@@ -180,34 +182,65 @@ testing a fix: previously transmitted terrain can remain in a client's memory.
 ## Anti-cheat
 
 `anticheat` is enabled by default for survival/adventure players, including
-operators. Creative and spectator players are exempt. Vanilla clients need no mod.
+operators. FastPlace protection also applies in creative; other checks exempt
+creative, and spectators are exempt. Vanilla clients need no mod.
 The existing `anti-xray` feature remains a separate toggle.
 
 ```text
 /dodosmpplugin enable anticheat
 /dodosmpplugin disable anticheat
-/dodosmpplugin settings set anticheat_alerts true
-/dodosmpplugin settings set anticheat_log_only true
+/dodosmpplugin settings set anticheat anticheat_alerts true
+/dodosmpplugin settings set anticheat anticheat_log_only true
+/dodosmpplugin settings list anticheat
 ```
 
+To activate actual prevention with one admin command:
+
+```text
+/dodosmpplugin anticheat enforce
+```
+
+This enables the feature, turns monitor mode off, reenables all disabled checks
+and kicks, and raises a relaxed placement refill interval to at least 200 ms. Configured
+warning weights, kick threshold/window and ignored-player entries are preserved.
+It also preserves the explicit FastPlace punishment opt-in, which defaults off.
+The change is saved immediately. Ignored players remain exempt as requested by
+the admin; use `anticheat ignore list` to inspect those entries. Startup logs warn
+explicitly when monitor mode would allow flagged actions.
+
 Changes apply immediately. `anticheat_log_only` defaults to `false`; setting it to
-`true` logs detections while allowing actions through for observation. Alerts to
-admins (op level 2+) default to `false`. Console logs are limited to one message
-per player per five seconds, with a count of suppressed flags. There are no
-automatic bans or punishments; actions are rejected, early mining waits for
-completion, and invalid movement is corrected with vanilla teleports.
+`true` permits flagged actions and prevents automatic kicks. Alerts to admins
+(op level 2+) default to `false`; explicitly selected alert receivers receive
+warnings independently of that switch. Console warning logs are limited to one
+message per player per five seconds. Counted warnings and kick notices reach
+selected receivers immediately. Actions are rejected, early mining waits for
+completion, invalid movement is corrected, and repeated weighted warnings can
+kick the connection. There are no automatic bans.
 
 The module checks:
 
-- **FastBreak / fast blocks:** mining duration comes from server ticks and the
+- **FastBreak:** mining duration comes from server ticks and the
   server's current tool, enchantments, effects and mining attributes. Early
   completion cannot destroy the block until enough server time has passed.
   Aborting, replacing the block or starting another block discards old progress.
   Normal instant mining, including zero-hardness blocks, remains allowed. A
   separate 30-breaks/sec limit with a 16-block burst bounds instant-block spam.
-- **FastPlace:** block-item use is limited to 16 attempts/sec with an eight-action
-  burst. This is a server gameplay limit; very high manual click rates can also
-  exceed it. Rejected actions correct predicted blocks and inventory.
+- **FastPlace / FastBlocks:** a monotonic token budget allows up to **six quick
+  placements** (`anticheat_place_burst`) and refills one block of credit every
+  `anticheat_place_interval_ms` (default **200 ms**, or five blocks/sec sustained).
+  Short manual-click bursts and lag-bunched packets can therefore succeed without
+  a rigid minimum delay between clicks. Idle credit is capped at the burst size;
+  player ticks and client-tick packets cannot refill it.
+  The check also applies to operators and creative
+  players, is shared across hands/items, and checks immediately before world
+  mutation. Failed placements, chest interactions and other item uses do not
+  spend the interval. Rejected placements correct blocks and inventory and retain
+  vanilla prediction acknowledgements. This is a server placement rule and also
+  caps sustained rapid placement; the server cannot identify the installed mod
+  from otherwise valid placement packets. An isolated rejected burst is silently
+  corrected. A warning needs at least six rejected placements within two seconds
+  spanning at least 500 ms. **FastPlace warnings add no kick points by default**,
+  even if an older config still has a nonzero FastPlace weight.
 - **Reach and walls:** block interactions and melee use the server's real range
   and collision shapes, with a small reach tolerance. Solid obstructions block
   interactions. Forged out-of-block hit coordinates are rejected.
@@ -216,8 +249,13 @@ The module checks:
 - **Speed, hovering and NoFall ground spoofing:** horizontal movement uses a
   forgiving budget based on the current movement-speed attribute. Unsupported
   hovering/ascent lasting over four seconds is corrected, with extra allowance
-  for custom jump strength. Claimed ground contact must have server-side support,
-  so airborne ground flags cannot erase falling distance.
+  for custom jump strength. Downward progress is measured over a window, so tiny
+  alternating up/down movements cannot reset the flight timer. Claimed ground
+  contact must have server-side support, so airborne ground flags cannot erase
+  falling distance or prevent vanilla landing damage. Anticheat corrections do
+  not grant new teleport immunity: repeated illegal packets remain blocked after
+  each acknowledged correction. Legitimate server teleports, server impulses and
+  approved movement attributes keep their allowances.
 - **Packet floods / timer:** movement and client-tick-end packets are limited to
   25/sec with a 40-packet burst each. Common action and inventory packets share
   a 120/sec limit with an 80-packet burst. Monotonic wall time and burst credit
@@ -246,6 +284,111 @@ The module checks:
   Non-finite player rotations and pitch outside the normal camera range are
   rejected; accumulated yaw beyond 360 degrees is allowed.
 
+The provided `fastblocks-1.0.0.jar` was inspected without executing it. Its
+`FastPlaceMixin` clamps the client's right-click delay to a configurable 0–4 ticks;
+it does not accelerate mining. The former 16-attempts/sec limit admitted many of
+these speeds and exempted creative players. Regression tests now replay every
+delay setting and exercise real placement packets in survival and creative.
+Regression tests cover quick manual bursts, delayed vanilla packets, exhausted
+budgets, sustained high-rate clients and token recovery using real time.
+Clients may still attempt fast placement; the limiter controls actual server
+blocks. Rapid legitimate manual clicks are subject to the same sustained-rate rule.
+
+Automatic kicks default to **30 weighted points in a rolling 30-second window**.
+Every check has a configurable weight. FastBreak contributes 3,
+reach/through-wall checks 5, speed/fly 4, and inventory 3 points.
+FastPlace's configured weight is 2 but is applied only when
+`anticheat_fastplace_punish true` is explicitly enabled. Default-off punishment
+keeps manual placement mistakes from causing kicks while retaining prevention.
+The opt-in punishes exceeding this server input rule; it cannot establish that
+the player installed FastBlocks.
+Weights are listed by `settings list anticheat`; all `anticheat_weight_<check>`
+settings accept 0–100. Weight 0 keeps the warning and prevention but adds no score.
+
+The same check contributes at most one counted warning per 1,000 ms by default
+(`anticheat_warning_interval_ms`, range 250–10,000). This coalesces repeated packet
+checks, including multiple ground checks within one packet. Different checks
+have independent intervals. Every counted warning is delivered with its weight,
+current points, threshold, window, dimension and position. Expired points are
+removed from the rolling window; console log throttling does not suppress score
+accounting. Scores reset on disconnect/server shutdown and when switching into
+or out of monitor mode. Kick decisions are made on new counted warnings.
+
+```text
+/dodosmpplugin settings set anticheat anticheat_disable_kick false
+/dodosmpplugin settings set anticheat anticheat_kick_threshold 30
+/dodosmpplugin settings set anticheat anticheat_warning_window_seconds 30
+/dodosmpplugin settings set anticheat anticheat_weight_fastplace 2
+/dodosmpplugin settings set anticheat anticheat_fastplace_punish false
+/dodosmpplugin settings set anticheat anticheat_place_interval_ms 200
+/dodosmpplugin settings set anticheat anticheat_place_burst 6
+/dodosmpplugin settings set anticheat anticheat_warning_interval_ms 1000
+```
+
+Set `anticheat_disable_kick true` to keep alerts/prevention while disabling kicks.
+The window accepts 1–300 seconds, threshold 1–10,000 points and placement interval
+50–2,000 ms. The placement burst accepts 1–20 blocks. Numeric settings use `numeric_settings` in `config/dodosmp.json`;
+existing boolean keys remain in `settings`. Missing numeric keys use the defaults
+listed by the command. No config migration is required.
+
+Admins can select additional receivers, including players who are not operators:
+
+```text
+/dodosmpplugin settings add anticheat alerts PlayerName
+/dodosmpplugin settings remove anticheat alerts PlayerName
+/dodosmpplugin settings list anticheat
+```
+
+Names and UUIDs are accepted. Online players are stored by UUID immediately;
+offline names are saved as pending subscriptions and bind to the UUID when that
+name next joins. UUID-bound subscriptions survive name changes. The persistent
+`anticheat_alert_receivers` map stores identities and display names. Selected
+players receive every counted warning and kick notice while online, even with
+`anticheat_alerts false`; only admins can change the receiver list. This does not
+grant receivers command permissions.
+
+Admins (op level 2+) can inspect current weighted points and clear them:
+
+```text
+/dodosmpplugin anticheat points PlayerName
+/dodosmpplugin anticheat reset PlayerName
+```
+
+Both names and UUIDs are accepted. The points view shows the unexpired rolling
+total, kick threshold, window, per-check point breakdown, monitor mode and ignore
+status. Inspecting points does not add warnings. Offline players have no active
+connection-local points because scores clear on disconnect. Resetting clears
+points and repeat-warning suppression, so the next warning can count normally;
+it leaves placement/movement/mining checks and ignore/settings state unchanged.
+A reset cannot reverse a disconnect packet that has already been sent.
+
+To exempt selected players from this anti-cheat module:
+
+```text
+/dodosmpplugin anticheat ignore add PlayerName
+/dodosmpplugin anticheat ignore remove PlayerName
+/dodosmpplugin anticheat ignore list
+```
+
+Names and UUIDs are accepted, including offline names. Online players bind to
+their UUID immediately; pending offline names bind on their next join. The
+`anticheat_ignored_players` map persists in `config/dodosmp.json`, and
+`settings list anticheat` includes the ignore list. Adding an online exemption
+immediately clears that player's anti-cheat runtime state and bypasses checks,
+including FastPlace in creative, scoring, alerts about their actions and kicks.
+Removing it restores checks with fresh state. These actions require admin
+permissions; ignored players gain no command permissions. Alert subscriptions
+remain independent, so an ignored moderator can still receive other players'
+warnings. Vanilla validation and the separate anti-xray feature keep their own
+behavior.
+
+After installing version 1.1.9, the console must show **`Anticheat tolerant-place-v4`**
+with the active placement refill interval, burst size, FastPlace punishment flag,
+threshold, kick toggle and monitor mode.
+`settings list anticheat` also shows FastPlace/kick/monitor status. Replace older
+DodoSMP JARs and restart the server; leaving a monitor/bypass setting on still
+permits flagged placement by design.
+
 **Attribute swapping is preserved.** Checks use current server-approved attributes
 and item components, including late mining-tool swaps, scythe/spear/custom attack
 ranges, attack speed, movement speed and gravity. The module does not rewrite
@@ -259,7 +402,7 @@ Player state is discarded on disconnect/server shutdown. New anti-cheat checks
 must continue to respect server-approved abilities and attribute swaps.
 
 Each group can be switched off independently using
-`/dodosmpplugin settings set <key> true`:
+`/dodosmpplugin settings set anticheat <key> true`:
 
 ```text
 anticheat_disable_fastbreak
@@ -274,6 +417,7 @@ anticheat_disable_inventory
 anticheat_disable_vehicle
 anticheat_disable_abilities
 anticheat_disable_rotation
+anticheat_disable_kick
 ```
 
 These settings all default to `false`. No server-side module can reliably identify
@@ -283,10 +427,18 @@ validates collisions, permissions, item use and inventory transactions. The
 checks above enforce observable server rules; they do not prove which client
 software a player uses.
 
+Anticheat keys are suggested under `settings set anticheat`, and
+`settings list anticheat` lists that group, numeric values and alert receivers.
+Existing flat boolean anticheat commands continue to work as compatibility
+aliases; other modules keep their existing command syntax.
+
 Run `./gradlew runGameTest` or `./gradlew build` with Java 25. Anti-cheat regression
 tests run alongside anti-xray tests and cover fast mining/placement, block
 corrections, packet acknowledgements, NoFall, hover setbacks, toggles, monitor
 mode, creative exemptions and attribute/tool/component swapping.
+Prevention regressions also assert real server positions after repeated illegal
+movement packets, actual damage rejection through walls/outside reach, and real
+landing damage after NoFall spoofing. They do not just check warning messages.
 
 Run only the anti-cheat regression tests with:
 
@@ -307,6 +459,10 @@ combat and other entity behavior are not changed. Indicators follow their entiti
 update within one tick, are never saved, and disappear when the owner dies or is
 unloaded.
 
+While Absorption is active (including after eating a golden apple), the health
+indicator is yellow. Remaining absorption health is shown separately, for example
+`♥ 20 / 20 + 4 ♥`. Invisible entities and spectators do not have indicators.
+
 Health indicators follow anti-xray visibility: an indicator cannot reveal a mob
 whose entity is hidden from that player. Toggle the module at runtime with:
 
@@ -318,3 +474,40 @@ whose entity is hidden from that player. Toggle the module at runtime with:
 ## License
 
 This template is available under the CC0 license. Feel free to learn from it and incorporate it in your own projects.
+
+## Combat logging
+
+`combat_log` (enabled by default) tags both survival/adventure players after a damaging
+PvP hit, including player-fired projectiles. Each hit refreshes that opponent's timer;
+multiple opponents are tracked independently. Throwing an ender pearl while tagged
+refreshes the thrower's active timers to the full configured duration. Pearls thrown
+outside combat do not start combat. Disconnecting while tagged kills the
+player and drops their inventory, armor, offhand and cursor items at the logout
+location, even with `keepInventory` enabled. Normal server shutdown does not punish
+players. Death, expired tags and disabling the feature clear combat state.
+An English action bar shows the longest remaining active combat timer and all active
+opponent names, updating immediately after hits, opponent changes or ender pearl throws. When combat expires,
+the action bar confirms that logging out is safe.
+
+```mcfunction
+/dodosmpplugin enable combat_log
+/dodosmpplugin disable combat_log
+/dodosmpplugin settings set combat_tag_duration_seconds 30
+/dodosmpplugin settings set combat_max_distance_blocks 50
+/dodosmpplugin settings set combat_max_distance_blocks 0
+/dodosmpplugin settings list
+```
+
+`combat_tag_duration_seconds` accepts 1–3600 seconds (default 30; applied on the next
+hit). `combat_max_distance_blocks` accepts 0–1000000 blocks (default 0, unrestricted;
+changes apply immediately). Distance uses only X and Z; Y (height) is ignored.
+With a positive limit, movement or teleportation that increases horizontal separation
+beyond the limit is rolled back, including dimension changes.
+Long-range hits start with their existing horizontal separation as the limit and tighten as the
+players approach. Settings persist in `numeric_settings` in `config/dodosmp.json`.
+
+During combat, an ender pearl landing outside the horizontal combat area in the
+same dimension teleports the player to the boundary along the route to the intended
+landing point, preserving the intended landing height. All active opponents' limits
+are respected. A pearl landing in another dimension leaves the player at their
+current position in their current dimension. Normal pearl damage still applies.

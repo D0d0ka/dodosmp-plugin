@@ -5,9 +5,14 @@ import com.mojang.brigadier.arguments.BoolArgumentType;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.context.CommandContext;
+import com.mojang.brigadier.builder.LiteralArgumentBuilder;
+import dodo.dodosmpplugin.anticheat.AntiCheatSettings;
+import dodo.dodosmpplugin.anticheat.AntiCheat;
+import net.minecraft.server.level.ServerPlayer;
 import dodo.dodosmpplugin.DodoConfig;
 import dodo.dodosmpplugin.DodoFeature;
 import dodo.dodosmpplugin.feature.AntiXrayFeature;
+import dodo.dodosmpplugin.feature.CombatLogFeature;
 import net.minecraft.commands.CommandBuildContext;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
@@ -22,6 +27,7 @@ import net.minecraft.server.permissions.Permissions;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 public class DodoCommand {
 
@@ -31,13 +37,17 @@ public class DodoCommand {
     // Teadaolevad seaded koos kirjelduse ja vaikeväärtusega
     private static final Map<String, String> KNOWN_SETTINGS = new LinkedHashMap<>();
     static {
+        KNOWN_SETTINGS.put(CombatLogFeature.DURATION, "Combat tag duration in seconds (1–3600, default 30)");
+        KNOWN_SETTINGS.put(CombatLogFeature.MAX_DISTANCE, "Maximum horizontal X/Z distance from an opponent in blocks (Y ignored; 0 = unrestricted, default 0)");
         KNOWN_SETTINGS.put("auto_reload", "Jooksutab /reload automaatselt, kui crafting feature'i toggledatakse");
         KNOWN_SETTINGS.put("join_message", "Mängijale liitumisel saadetav sõnum (tühi tekst lülitab välja)");
         KNOWN_SETTINGS.put("anti_xray_block", "Dimensiooni peiteplokk: settings set anti_xray_block <dimension> <block>");
         KNOWN_SETTINGS.put("anticheat_log_only", "Ainult logib rikkumisi, ei takista tegevusi");
         KNOWN_SETTINGS.put("anticheat_alerts", "Saadab anticheat teavitused ka operaatoritele");
+        KNOWN_SETTINGS.put("anticheat_disable_kick", "Lülitab kaalutud hoiatuspunktidel põhineva kicki välja");
         KNOWN_SETTINGS.put("anticheat_disable_fastbreak", "Lülitab kaevandamiskiiruse kontrolli välja");
         KNOWN_SETTINGS.put("anticheat_disable_fastplace", "Lülitab plokkide paigutamiskiiruse kontrolli välja");
+        KNOWN_SETTINGS.put("anticheat_fastplace_punish", "Lubab FastPlace hoiatustel anda kicki punkte (vaikimisi väljas)");
         KNOWN_SETTINGS.put("anticheat_disable_reach", "Lülitab ulatuse ja läbi seina tegevuste kontrolli välja");
         KNOWN_SETTINGS.put("anticheat_disable_combat", "Lülitab ründamissageduse kontrolli välja");
         KNOWN_SETTINGS.put("anticheat_disable_movement", "Lülitab kiiruse, õhus hõljumise ja onGround kontrolli välja");
@@ -48,6 +58,7 @@ public class DodoCommand {
         KNOWN_SETTINGS.put("anticheat_disable_abilities", "Lülitab lubamatu lendamisvõime taotluse kontrolli välja");
         KNOWN_SETTINGS.put("anticheat_disable_rotation", "Lülitab võimatute pöördenurkade kontrolli välja");
         KNOWN_SETTINGS.put("anticheat_disable_vertical", "Lülitab Step/HighJump kontrolli välja (allub ka movement lülitile)");
+        AntiCheatSettings.NUMBERS.forEach((key, definition) -> KNOWN_SETTINGS.put(key, definition.description()));
     }
 
     public static void register(CommandDispatcher<CommandSourceStack> dispatcher,
@@ -58,6 +69,7 @@ public class DodoCommand {
         dispatcher.register(
             Commands.literal("dodosmpplugin")
                 .requires(source -> PERMISSION_CHECK.check(source.permissions()))
+                .then(antiCheatAdminCommand())
                 .then(Commands.literal("list")
                     .executes(ctx -> executeList(ctx, features)))
                 .then(Commands.literal("enable")
@@ -70,12 +82,16 @@ public class DodoCommand {
                         .executes(ctx -> executeToggle(ctx, false, features))))
                 .then(Commands.literal("settings")
                     .then(Commands.literal("list")
-                        .executes(DodoCommand::executeSettingsList))
+                        .executes(DodoCommand::executeSettingsList)
+                        .then(Commands.literal("anticheat")
+                            .executes(ctx -> executeSettingsList(ctx, true))))
                     .then(Commands.literal("add")
+                        .then(alertReceiverCommand(true))
                         .then(Commands.literal("rule")
                             .then(Commands.argument("rule", StringArgumentType.string())
                                 .executes(DodoCommand::executeAddRule))))
                     .then(Commands.literal("remove")
+                        .then(alertReceiverCommand(false))
                         .then(Commands.literal("rule")
                             .then(Commands.argument("rule_number", IntegerArgumentType.integer(1))
                                 .suggests((ctx, b) -> {
@@ -85,6 +101,9 @@ public class DodoCommand {
                                 })
                                 .executes(DodoCommand::executeRemoveRule))))
                     .then(Commands.literal("set")
+                        .then(antiCheatSettingsCommand())
+                        .then(combatNumberSetting(CombatLogFeature.DURATION, 1, 3600))
+                        .then(combatNumberSetting(CombatLogFeature.MAX_DISTANCE, 0, 1000000))
                         .then(Commands.literal("anti_xray_block")
                             .then(Commands.argument("dimension", IdentifierArgument.id())
                                 .suggests((ctx, b) -> {
@@ -101,7 +120,10 @@ public class DodoCommand {
                             .then(Commands.argument("text", StringArgumentType.string())
                                 .executes(DodoCommand::executeJoinMessageSet)))
                         .then(Commands.argument("key", StringArgumentType.word())
-                            .suggests((ctx, b) -> { KNOWN_SETTINGS.keySet().forEach(b::suggest); return b.buildFuture(); })
+                            .suggests((ctx, b) -> {
+                                KNOWN_SETTINGS.keySet().stream().filter(key -> !isAntiCheatSetting(key)).forEach(b::suggest);
+                                return b.buildFuture();
+                            })
                             .then(Commands.argument("value", BoolArgumentType.bool())
                                 .executes(DodoCommand::executeSettingsSet)))))
         );
@@ -152,9 +174,238 @@ public class DodoCommand {
     }
 
     private static int executeSettingsList(CommandContext<CommandSourceStack> ctx) {
+        return executeSettingsList(ctx, false);
+    }
+
+    private static boolean isAntiCheatSetting(String key) {
+        return key.startsWith("anticheat_");
+    }
+
+    private static LiteralArgumentBuilder<CommandSourceStack> antiCheatAdminCommand() {
+        var command = Commands.literal("anticheat");
+        command.then(Commands.literal("enforce").executes(ctx -> {
+            var config = DodoConfig.getInstance();
+            config.setEnabled("anticheat", true);
+            config.setSetting("anticheat_log_only", false);
+            KNOWN_SETTINGS.keySet().stream().filter(key -> key.startsWith("anticheat_disable_"))
+                    .forEach(key -> config.setSetting(key, false));
+            config.setNumericSetting(AntiCheatSettings.PLACE_INTERVAL,
+                    Math.max(200, AntiCheatSettings.number(AntiCheatSettings.PLACE_INTERVAL)));
+            config.save();
+            ctx.getSource().sendSuccess(() -> Component.literal("Anticheat prevention enabled: monitor OFF, all checks ON, kick ON, placement interval "
+                    + AntiCheatSettings.number(AntiCheatSettings.PLACE_INTERVAL) + "ms. "
+                    + "FastPlace points: " + (config.getSetting("anticheat_fastplace_punish", false) ? "ON" : "OFF") + ". "
+                    + config.getAntiCheatIgnoredPlayers().size() + " ignored player entries remain exempt."), true);
+            return 1;
+        }));
+        for (String action : List.of("points", "reset")) {
+            command.then(Commands.literal(action)
+                    .then(Commands.argument("player", StringArgumentType.word())
+                        .suggests((ctx, b) -> {
+                            ctx.getSource().getServer().getPlayerList().getPlayers()
+                                    .forEach(player -> b.suggest(player.getGameProfile().name()));
+                            return b.buildFuture();
+                        })
+                        .executes(ctx -> executeWarningPoints(ctx, action.equals("reset")))));
+        }
+        command.then(Commands.literal("ignore")
+                .then(Commands.literal("list").executes(DodoCommand::executeIgnoredList))
+                .then(ignoredPlayerCommand(true))
+                .then(ignoredPlayerCommand(false)));
+        return command;
+    }
+
+    private record PlayerIdentity(String identity, String name, ServerPlayer online) {}
+
+    private static PlayerIdentity resolveIdentity(CommandSourceStack source, String input) {
+        var players = source.getServer().getPlayerList();
+        ServerPlayer online = players.getPlayerByName(input);
+        if (online != null) return new PlayerIdentity(online.getUUID().toString(), online.getGameProfile().name(), online);
+        try {
+            UUID uuid = UUID.fromString(input);
+            online = players.getPlayer(uuid);
+            return new PlayerIdentity(uuid.toString(), online == null ? uuid.toString() : online.getGameProfile().name(), online);
+        } catch (IllegalArgumentException notUuid) {
+            if (input.matches("[A-Za-z0-9_]{1,16}")) {
+                return new PlayerIdentity("name:" + input.toLowerCase(java.util.Locale.ROOT), input, null);
+            }
+            source.sendFailure(Component.literal("Use a Minecraft player name or UUID."));
+            return null;
+        }
+    }
+
+    private static int executeWarningPoints(CommandContext<CommandSourceStack> ctx, boolean reset) {
+        var target = resolveIdentity(ctx.getSource(), StringArgumentType.getString(ctx, "player"));
+        if (target == null) return 0;
+        if (target.online() == null) {
+            ctx.getSource().sendSuccess(() -> Component.literal(target.name()
+                    + ": 0 active warning points (no online session; points clear on disconnect)."), false);
+            return 1;
+        }
+        if (reset) {
+            int previous = AntiCheat.resetWarnings(target.online());
+            ctx.getSource().sendSuccess(() -> Component.literal("Anticheat points reset for " + target.name()
+                    + ": " + previous + " -> 0. Check/ignore settings unchanged."), true);
+            return 1;
+        }
+        var status = AntiCheat.warningStatus(target.online());
+        StringBuilder text = new StringBuilder("=== Anticheat: ").append(target.name()).append(" ===\n")
+                .append("Points: ").append(status.points()).append("/").append(status.threshold())
+                .append(" in the last ").append(status.windowSeconds()).append("s\n")
+                .append("Ignored: ").append(status.ignored()).append("; monitor: ").append(status.monitor()).append("\n")
+                .append("Points by check: ");
+        if (status.byType().isEmpty()) text.append("(none)");
+        else status.byType().forEach((type, points) -> text.append(type.id()).append("=").append(points).append(" "));
+        ctx.getSource().sendSystemMessage(Component.literal(text.toString().trim()));
+        return 1;
+    }
+
+    private static LiteralArgumentBuilder<CommandSourceStack> ignoredPlayerCommand(boolean add) {
+        return Commands.literal(add ? "add" : "remove")
+                .then(Commands.argument("player", StringArgumentType.word())
+                    .suggests((ctx, b) -> {
+                        if (add) ctx.getSource().getServer().getPlayerList().getPlayers()
+                                .forEach(player -> b.suggest(player.getGameProfile().name()));
+                        else DodoConfig.getInstance().getAntiCheatIgnoredPlayers().values().forEach(b::suggest);
+                        return b.buildFuture();
+                    })
+                    .executes(ctx -> {
+                        String input = StringArgumentType.getString(ctx, "player");
+                        PlayerIdentity target = resolveIdentity(ctx.getSource(), input);
+                        if (target == null) return 0;
+                        var config = DodoConfig.getInstance();
+                        if (add) config.addAntiCheatIgnoredPlayer(target.identity(), target.name());
+                        else if (!config.removeAntiCheatIgnoredPlayer(input)) {
+                            ctx.getSource().sendFailure(Component.literal("Ignored player not found: " + input));
+                            return 0;
+                        }
+                        if (target.online() != null) AntiCheat.remove(target.online());
+                        config.save();
+                        ctx.getSource().sendSuccess(() -> Component.literal("Anticheat ignore "
+                                + (add ? "added: " : "removed: ") + target.name()
+                                + (add ? ". All anticheat checks bypassed; existing points cleared."
+                                        : ". Checks resume with fresh state.")), true);
+                        return 1;
+                    }));
+    }
+
+    private static int executeIgnoredList(CommandContext<CommandSourceStack> ctx) {
+        var ignored = DodoConfig.getInstance().getAntiCheatIgnoredPlayers();
+        StringBuilder text = new StringBuilder("=== Anticheat ignored players ===\n");
+        if (ignored.isEmpty()) text.append("(none)");
+        ignored.forEach((identity, name) -> text.append(name).append(" [").append(identity).append("]\n"));
+        ctx.getSource().sendSystemMessage(Component.literal(text.toString().trim()));
+        return 1;
+    }
+
+    private static LiteralArgumentBuilder<CommandSourceStack> combatNumberSetting(String key, int min, int max) {
+        return Commands.literal(key).then(Commands.argument("value", IntegerArgumentType.integer(min, max))
+                .executes(ctx -> {
+                    int value = IntegerArgumentType.getInteger(ctx, "value");
+                    var config = DodoConfig.getInstance();
+                    config.setNumericSetting(key, value);
+                    config.save();
+                    ctx.getSource().sendSuccess(() -> Component.literal("Setting '" + key + "' set to " + value + "."), false);
+                    return 1;
+                }));
+    }
+
+    private static LiteralArgumentBuilder<CommandSourceStack> antiCheatSettingsCommand() {
+        var command = Commands.literal("anticheat")
+                .then(Commands.argument("key", StringArgumentType.word())
+                    .suggests((ctx, b) -> {
+                        KNOWN_SETTINGS.keySet().stream().filter(DodoCommand::isAntiCheatSetting)
+                                .filter(key -> !AntiCheatSettings.NUMBERS.containsKey(key)).forEach(b::suggest);
+                        return b.buildFuture();
+                    })
+                    .then(Commands.argument("value", BoolArgumentType.bool()).executes(DodoCommand::executeAntiCheatSettingsSet)));
+        AntiCheatSettings.NUMBERS.forEach((key, definition) -> command.then(Commands.literal(key)
+                .then(Commands.argument("value", IntegerArgumentType.integer(definition.min(), definition.max()))
+                    .executes(ctx -> {
+                        int value = IntegerArgumentType.getInteger(ctx, "value");
+                        DodoConfig.getInstance().setNumericSetting(key, value);
+                        DodoConfig.getInstance().save();
+                        ctx.getSource().sendSuccess(() -> Component.literal("Setting 'anticheat " + key + "' set to " + value + "."), false);
+                        return 1;
+                    }))));
+        return command;
+    }
+
+    private static LiteralArgumentBuilder<CommandSourceStack> alertReceiverCommand(boolean add) {
+        return Commands.literal("anticheat").then(Commands.literal("alerts")
+                .then(Commands.argument("player", StringArgumentType.word())
+                    .suggests((ctx, b) -> {
+                        if (add) ctx.getSource().getServer().getPlayerList().getPlayers()
+                                .forEach(player -> b.suggest(player.getGameProfile().name()));
+                        else DodoConfig.getInstance().getAntiCheatAlertReceivers().values().forEach(b::suggest);
+                        return b.buildFuture();
+                    })
+                    .executes(ctx -> executeAlertReceiver(ctx, add))));
+    }
+
+    private static int executeAlertReceiver(CommandContext<CommandSourceStack> ctx, boolean add) {
+        String input = StringArgumentType.getString(ctx, "player");
         DodoConfig config = DodoConfig.getInstance();
-        StringBuilder sb = new StringBuilder("=== DodoSMP Settings ===\n");
+        if (!add) {
+            if (!config.removeAntiCheatAlertReceiver(input)) {
+                ctx.getSource().sendFailure(Component.literal("Alert receiver not found: " + input));
+                return 0;
+            }
+        } else {
+            var online = ctx.getSource().getServer().getPlayerList().getPlayerByName(input);
+            String identity, name;
+            if (online != null) {
+                identity = online.getUUID().toString();
+                name = online.getGameProfile().name();
+            } else {
+                try {
+                    UUID uuid = UUID.fromString(input);
+                    identity = uuid.toString();
+                    var player = ctx.getSource().getServer().getPlayerList().getPlayer(uuid);
+                    name = player == null ? identity : player.getGameProfile().name();
+                } catch (IllegalArgumentException notUuid) {
+                    if (!input.matches("[A-Za-z0-9_]{1,16}")) {
+                        ctx.getSource().sendFailure(Component.literal("Use a Minecraft player name or UUID."));
+                        return 0;
+                    }
+                    identity = "name:" + input.toLowerCase(java.util.Locale.ROOT);
+                    name = input;
+                }
+            }
+            config.addAntiCheatAlertReceiver(identity, name);
+        }
+        config.save();
+        ctx.getSource().sendSuccess(() -> Component.literal("Anticheat alert receiver "
+                + (add ? "added: " : "removed: ") + input), false);
+        return 1;
+    }
+
+    private static int executeAntiCheatSettingsSet(CommandContext<CommandSourceStack> ctx) {
+        String key = StringArgumentType.getString(ctx, "key");
+        if (!isAntiCheatSetting(key)) {
+            ctx.getSource().sendFailure(Component.literal("Unknown anticheat setting: " + key
+                    + ". Use /dodosmpplugin settings list anticheat."));
+            return 0;
+        }
+        return executeSettingsSet(ctx);
+    }
+
+    private static int executeSettingsList(CommandContext<CommandSourceStack> ctx, boolean antiCheatOnly) {
+        DodoConfig config = DodoConfig.getInstance();
+        StringBuilder sb = new StringBuilder(antiCheatOnly ? "=== DodoSMP Anticheat Settings ===\n" : "=== DodoSMP Settings ===\n");
         for (Map.Entry<String, String> entry : KNOWN_SETTINGS.entrySet()) {
+            if (antiCheatOnly && !isAntiCheatSetting(entry.getKey())) continue;
+            if (CombatLogFeature.isNumericSetting(entry.getKey())) {
+                sb.append(entry.getKey()).append(" = ").append(CombatLogFeature.number(entry.getKey()))
+                        .append(" — ").append(entry.getValue()).append("\n");
+                continue;
+            }
+            var number = AntiCheatSettings.NUMBERS.get(entry.getKey());
+            if (number != null) {
+                sb.append("anticheat ").append(entry.getKey()).append(" = ")
+                        .append(number.value(config, entry.getKey())).append(" — ").append(entry.getValue()).append("\n");
+                continue;
+            }
             if (entry.getKey().equals("anti_xray_block")) {
                 config.getAntiXrayBlocks().forEach((dimension, block) -> sb.append("anti_xray_block ").append(dimension).append(" = ").append(block).append("\n"));
                 continue;
@@ -166,8 +417,22 @@ public class DodoCommand {
                 continue;
             }
             boolean val = config.getSetting(entry.getKey(), false);
-            sb.append(val ? "[ON]  " : "[OFF] ").append(entry.getKey())
+            sb.append(val ? "[ON]  " : "[OFF] ")
+              .append(isAntiCheatSetting(entry.getKey()) ? "anticheat " : "").append(entry.getKey())
               .append(" — ").append(entry.getValue()).append("\n");
+        }
+        if (antiCheatOnly) {
+            sb.append("Alert receivers (including offline):\n");
+            if (config.getAntiCheatAlertReceivers().isEmpty()) sb.append("(none)\n");
+            config.getAntiCheatAlertReceivers().forEach((identity, name) -> sb.append(name).append(" [").append(identity).append("]\n"));
+            sb.append("Ignored players (including offline):\n");
+            if (config.getAntiCheatIgnoredPlayers().isEmpty()) sb.append("(none)\n");
+            config.getAntiCheatIgnoredPlayers().forEach((identity, name) -> sb.append(name).append(" [").append(identity).append("]\n"));
+            sb.append("Kick: ").append(config.getSetting("anticheat_disable_kick", false) ? "OFF" : "ON")
+                    .append("; monitor: ").append(config.getSetting("anticheat_log_only", false) ? "ON" : "OFF")
+                    .append("; FastPlace: ").append(config.isEnabled("anticheat") && !config.getSetting("anticheat_disable_fastplace", false) ? "ON" : "OFF");
+            ctx.getSource().sendSystemMessage(Component.literal(sb.toString().trim()));
+            return 1;
         }
         sb.append("Rules:\n");
         List<String> rules = config.getRules();
@@ -183,7 +448,8 @@ public class DodoCommand {
         String key = StringArgumentType.getString(ctx, "key");
         boolean value = BoolArgumentType.getBool(ctx, "value");
 
-        if (!KNOWN_SETTINGS.containsKey(key) || key.equals("join_message") || key.equals("anti_xray_block")) {
+        if (!KNOWN_SETTINGS.containsKey(key) || key.equals("join_message") || key.equals("anti_xray_block")
+                || AntiCheatSettings.NUMBERS.containsKey(key) || CombatLogFeature.isNumericSetting(key)) {
             ctx.getSource().sendSystemMessage(Component.literal(
                 "Unknown setting: " + key + ". Use /dodosmpplugin settings list to see available settings."));
             return 0;
@@ -193,7 +459,7 @@ public class DodoCommand {
         config.setSetting(key, value);
         config.save();
         ctx.getSource().sendSystemMessage(Component.literal(
-            "Setting '" + key + "' set to " + value + "."));
+            "Setting '" + (isAntiCheatSetting(key) ? "anticheat " : "") + key + "' set to " + value + "."));
         return 1;
     }
 

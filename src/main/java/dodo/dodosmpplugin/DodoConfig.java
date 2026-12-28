@@ -15,6 +15,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.UUID;
 
 /**
  * Config laaditakse serveri käivitumisel failist config/dodosmp.json.
@@ -30,6 +31,12 @@ public class DodoConfig {
 
     private Map<String, Boolean> features = new LinkedHashMap<>();
     private Map<String, Boolean> settings = new LinkedHashMap<>();
+    @SerializedName("numeric_settings")
+    private Map<String, Integer> numericSettings = new LinkedHashMap<>();
+    @SerializedName("anticheat_alert_receivers")
+    private Map<String, String> antiCheatAlertReceivers = new LinkedHashMap<>();
+    @SerializedName("anticheat_ignored_players")
+    private Map<String, String> antiCheatIgnoredPlayers = new LinkedHashMap<>();
     @SerializedName("anti_xray_blocks")
     private Map<String, String> antiXrayBlocks = defaultAntiXrayBlocks();
     private List<String> rules = new ArrayList<>();
@@ -69,6 +76,61 @@ public class DodoConfig {
 
     public Map<String, Boolean> getSettings() {
         return Collections.unmodifiableMap(settings);
+    }
+
+    public int getNumericSetting(String key, int defaultValue) {
+        Integer value = numericSettings.get(key);
+        return value == null ? defaultValue : value;
+    }
+
+    public void setNumericSetting(String key, int value) { numericSettings.put(key, value); }
+
+    public Map<String, String> getAntiCheatAlertReceivers() {
+        return Collections.unmodifiableMap(antiCheatAlertReceivers);
+    }
+
+    public void addAntiCheatAlertReceiver(String identity, String name) { antiCheatAlertReceivers.put(identity, name); }
+
+    public boolean removeAntiCheatAlertReceiver(String identityOrName) {
+        return antiCheatAlertReceivers.entrySet().removeIf(entry -> entry.getKey().equalsIgnoreCase(identityOrName)
+                || entry.getValue() != null && entry.getValue().equalsIgnoreCase(identityOrName));
+    }
+
+    public boolean receivesAntiCheatAlerts(UUID uuid, String name) {
+        return antiCheatAlertReceivers.containsKey(uuid.toString())
+                || antiCheatAlertReceivers.containsKey("name:" + name.toLowerCase(java.util.Locale.ROOT));
+    }
+
+    public boolean resolveAntiCheatAlertReceiver(UUID uuid, String name) {
+        boolean pending = antiCheatAlertReceivers.remove("name:" + name.toLowerCase(java.util.Locale.ROOT)) != null;
+        if (!pending && (!antiCheatAlertReceivers.containsKey(uuid.toString())
+                || name.equals(antiCheatAlertReceivers.get(uuid.toString())))) return false;
+        antiCheatAlertReceivers.put(uuid.toString(), name);
+        return true;
+    }
+
+    public Map<String, String> getAntiCheatIgnoredPlayers() {
+        return Collections.unmodifiableMap(antiCheatIgnoredPlayers);
+    }
+
+    public void addAntiCheatIgnoredPlayer(String identity, String name) { antiCheatIgnoredPlayers.put(identity, name); }
+
+    public boolean removeAntiCheatIgnoredPlayer(String identityOrName) {
+        return antiCheatIgnoredPlayers.entrySet().removeIf(entry -> entry.getKey().equalsIgnoreCase(identityOrName)
+                || entry.getValue() != null && entry.getValue().equalsIgnoreCase(identityOrName));
+    }
+
+    public boolean isAntiCheatIgnored(UUID uuid, String name) {
+        return antiCheatIgnoredPlayers.containsKey(uuid.toString())
+                || antiCheatIgnoredPlayers.containsKey("name:" + name.toLowerCase(java.util.Locale.ROOT));
+    }
+
+    public boolean resolveAntiCheatIgnoredPlayer(UUID uuid, String name) {
+        boolean pending = antiCheatIgnoredPlayers.remove("name:" + name.toLowerCase(java.util.Locale.ROOT)) != null;
+        if (!pending && (!antiCheatIgnoredPlayers.containsKey(uuid.toString())
+                || name.equals(antiCheatIgnoredPlayers.get(uuid.toString())))) return false;
+        antiCheatIgnoredPlayers.put(uuid.toString(), name);
+        return true;
     }
 
     public static Map<String, String> defaultAntiXrayBlocks() {
@@ -124,6 +186,9 @@ public class DodoConfig {
                 if (loaded != null) {
                     if (loaded.features == null) loaded.features = new LinkedHashMap<>();
                     if (loaded.settings == null) loaded.settings = new LinkedHashMap<>();
+                    if (loaded.numericSettings == null) loaded.numericSettings = new LinkedHashMap<>();
+                    if (loaded.antiCheatAlertReceivers == null) loaded.antiCheatAlertReceivers = new LinkedHashMap<>();
+                    if (loaded.antiCheatIgnoredPlayers == null) loaded.antiCheatIgnoredPlayers = new LinkedHashMap<>();
                     if (loaded.antiXrayBlocks == null) loaded.antiXrayBlocks = defaultAntiXrayBlocks();
                     if (loaded.rules == null) loaded.rules = new ArrayList<>();
                     if (loaded.joinMessage == null) loaded.joinMessage = "";

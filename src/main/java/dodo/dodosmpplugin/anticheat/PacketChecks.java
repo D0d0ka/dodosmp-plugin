@@ -22,18 +22,18 @@ public final class PacketChecks {
         float yaw = packet.getYRot(player.getYRot()), pitch = packet.getXRot(player.getXRot());
         // Yaw may legitimately accumulate past 360 degrees. Pitch has a physical camera limit.
         return (Float.isFinite(yaw) && Float.isFinite(pitch) && Math.abs(pitch) <= 90.001f)
-                || !AntiCheat.violation(player, "invalid rotation");
+                || !AntiCheat.violation(player, ViolationType.ROTATION, "invalid rotation");
     }
 
     public static boolean abilities(ServerPlayer player, boolean flying) {
         return !AntiCheat.check(player, "abilities") || !flying || player.getAbilities().mayfly
-                || !AntiCheat.violation(player, "unauthorized flight ability");
+                || !AntiCheat.violation(player, ViolationType.ABILITIES, "unauthorized flight ability");
     }
 
     public static boolean vehicle(ServerPlayer player, ServerboundMoveVehiclePacket packet) {
         if (!AntiCheat.check(player, "vehicle")) return true;
         if (!finite(packet.position()) || !Float.isFinite(packet.yRot()) || !Float.isFinite(packet.xRot())) {
-            return !AntiCheat.violation(player, "invalid vehicle movement");
+            return !AntiCheat.violation(player, ViolationType.VEHICLE, "invalid vehicle movement");
         }
         // Vehicle physics, ownership, collisions and speed are still checked by vanilla.
         // A separate bucket prevents vehicle movement from evading player-packet limits.
@@ -63,11 +63,11 @@ public final class PacketChecks {
         if (!AntiCheat.check(player, "interactions")) return true;
         AABB box = target.getBoundingBox();
         if (target.level() != player.level() || !player.isWithinEntityInteractionRange(target, .25)) {
-            return !AntiCheat.violation(player, "entity interaction reach");
+            return !AntiCheat.violation(player, ViolationType.REACH, "entity interaction reach");
         }
         // interactAt is relative to the entity's origin, not its center or the player's eye.
         if (localHit != null && (!finite(localHit) || !box.inflate(.25).contains(target.position().add(localHit)))) {
-            return !AntiCheat.violation(player, "invalid entity interaction point");
+            return !AntiCheat.violation(player, ViolationType.INVALID_PACKET, "invalid entity interaction point");
         }
         Vec3 eye = player.getEyePosition();
         Vec3 nearest = new Vec3(Math.clamp(eye.x, box.minX, box.maxX),
@@ -75,7 +75,7 @@ public final class PacketChecks {
         // Multiple samples preserve interactions with partly visible entities behind low walls.
         if (clear(player, eye, nearest) || clear(player, eye, box.getCenter())
                 || clear(player, eye, target.getEyePosition())) return true;
-        return !AntiCheat.violation(player, "entity interaction through wall");
+        return !AntiCheat.violation(player, ViolationType.WALL, "entity interaction through wall");
     }
 
     private static boolean clear(ServerPlayer player, Vec3 eye, Vec3 point) {
@@ -89,7 +89,7 @@ public final class PacketChecks {
         AbstractContainerMenu menu = player.containerMenu;
         // Old menu/state IDs are legitimate during network delay; let vanilla resync them.
         if (packet.containerId() != menu.containerId) return true;
-        if (!menu.isValidSlotIndex(packet.slotNum())) return !AntiCheat.violation(player, "invalid inventory slot");
+        if (!menu.isValidSlotIndex(packet.slotNum())) return !AntiCheat.violation(player, ViolationType.INVENTORY, "invalid inventory slot");
         int button = packet.buttonNum();
         boolean validButton = switch (packet.clickType()) {
             case PICKUP, QUICK_MOVE, THROW, PICKUP_ALL -> button == 0 || button == 1;
@@ -98,10 +98,10 @@ public final class PacketChecks {
             case QUICK_CRAFT -> button >= 0 && button <= 10 && (button & 3) <= 2
                     && AbstractContainerMenu.isValidQuickcraftType(button >> 2, player);
         };
-        if (!validButton) return !AntiCheat.violation(player, "invalid inventory button");
+        if (!validButton) return !AntiCheat.violation(player, ViolationType.INVENTORY, "invalid inventory button");
         for (int slot : packet.changedSlots().keySet()) {
             if (slot < 0 || slot >= menu.slots.size()) {
-                return !AntiCheat.violation(player, "invalid inventory prediction slot");
+                return !AntiCheat.violation(player, ViolationType.INVENTORY, "invalid inventory prediction slot");
             }
         }
         return AntiCheat.rate(player, AntiCheat.Rate.INVENTORY, "inventory");

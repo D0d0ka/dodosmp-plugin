@@ -1,6 +1,7 @@
 package dodo.dodosmpplugin.mixin;
 
 import dodo.dodosmpplugin.anticheat.AntiCheat;
+import dodo.dodosmpplugin.anticheat.ViolationType;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket;
@@ -71,7 +72,7 @@ public abstract class AntiCheatGameModeMixin {
         float speed = block.getDestroyProgress(player, player.level(), pos);
         if (AntiCheat.check(player, "fastbreak") && !mining.ready(pos, block, speed)) {
             // The normal 70%-completion tolerance is not evidence of cheating.
-            if (mining.progress(speed) < .7) AntiCheat.violation(player, "fast break");
+            if (mining.progress(speed) < .7) AntiCheat.violation(player, ViolationType.FASTBREAK, "fast break");
             if (!AntiCheat.enforcing()) return;
             // Vanilla accepts STOP at 70% progress. Wait for actual completion instead
             // of losing a legitimate player's mining action when packets arrive early.
@@ -99,7 +100,7 @@ public abstract class AntiCheatGameModeMixin {
     @Inject(method = "useItemOn", at = @At("HEAD"), cancellable = true)
     private void dodo$place(ServerPlayer user, Level level, ItemStack stack, InteractionHand hand,
                             BlockHitResult hit, CallbackInfoReturnable<InteractionResult> cir) {
-        if (!AntiCheat.active(user) || AntiCheat.useBlock(user, stack, hit)) return;
+        if (!AntiCheat.active(user) || AntiCheat.useBlock(user, hit)) return;
         if (AntiCheat.correction(user)) {
             AntiCheat.resyncBlock(user, hit.getBlockPos());
             AntiCheat.resyncBlock(user, hit.getBlockPos().relative(hit.getDirection()));

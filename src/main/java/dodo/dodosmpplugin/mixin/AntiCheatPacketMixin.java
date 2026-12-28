@@ -32,13 +32,13 @@ public abstract class AntiCheatPacketMixin {
     private void dodo$move(ServerboundMovePlayerPacket packet, CallbackInfo ci) {
         if (!AntiCheat.active(player)) return;
         if (!PacketChecks.rotation(player, packet)) {
-            player.connection.teleport(player.getX(), player.getY(), player.getZ(), player.getYRot(), player.getXRot());
+            AntiCheat.setback(player);
             ci.cancel();
             return;
         }
         if (awaitingPositionFromClient != null) return;
         if (!AntiCheat.move(player, packet)) {
-            player.connection.teleport(player.getX(), player.getY(), player.getZ(), player.getYRot(), player.getXRot());
+            AntiCheat.setback(player);
             ci.cancel();
         }
     }

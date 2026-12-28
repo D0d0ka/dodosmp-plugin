@@ -11,6 +11,7 @@ import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.Display;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
@@ -47,7 +48,15 @@ public final class HealthIndicatorFeature implements DodoFeature {
         ChatFormatting color = ratio > 0.5F
                 ? ChatFormatting.GREEN
                 : ratio > 0.25F ? ChatFormatting.YELLOW : ChatFormatting.RED;
-        return Component.literal("\u2665 " + format(health) + " / " + format(maximum)).withStyle(color);
+        float absorption = Math.max(0.0F, entity.getAbsorptionAmount());
+        if (entity.hasEffect(MobEffects.ABSORPTION) || absorption > 0.0F) {
+            color = ChatFormatting.YELLOW;
+        }
+        String text = "\u2665 " + format(health) + " / " + format(maximum);
+        if (absorption > 0.0F) {
+            text += " + " + format(absorption) + " \u2665";
+        }
+        return Component.literal(text).withStyle(color);
     }
 
     static void updateIndicators(MinecraftServer server) {
@@ -59,7 +68,7 @@ public final class HealthIndicatorFeature implements DodoFeature {
         for (ServerLevel level : server.getAllLevels()) {
             List<LivingEntity> livingEntities = new ArrayList<>();
             for (Entity entity : level.getAllEntities()) {
-                if (entity instanceof LivingEntity living && living.isAlive() && !living.isRemoved()) {
+                if (entity instanceof LivingEntity living && shouldShow(living)) {
                     livingEntities.add(living);
                 }
             }
@@ -71,7 +80,7 @@ public final class HealthIndicatorFeature implements DodoFeature {
             var entry = iterator.next();
             LivingEntity owner = entry.getKey();
             RuntimeHealthDisplay display = entry.getValue();
-            if (owner.isRemoved() || !owner.isAlive() || display.isRemoved()
+            if (!shouldShow(owner) || display.isRemoved()
                     || owner.level() != display.level()) {
                 display.discard();
                 OWNERS.remove(display);
@@ -84,6 +93,10 @@ public final class HealthIndicatorFeature implements DodoFeature {
         return entity instanceof RuntimeHealthDisplay display ? OWNERS.get(display) : null;
     }
 
+    private static boolean shouldShow(LivingEntity owner) {
+        return owner.isAlive() && !owner.isRemoved() && !owner.isInvisible() && !owner.isSpectator();
+    }
+
     private static void update(LivingEntity owner) {
         RuntimeHealthDisplay display = INDICATORS.get(owner);
         if (display == null || display.isRemoved() || display.level() != owner.level()) {
@@ -94,13 +107,15 @@ public final class HealthIndicatorFeature implements DodoFeature {
             display = new RuntimeHealthDisplay((ServerLevel) owner.level());
             display.configure();
             display.update(owner);
+            // Entity tracking can query anti-xray visibility during addFreshEntity.
+            OWNERS.put(display, owner);
             if (!((ServerLevel) owner.level()).addFreshEntity(display)) {
                 display.discard();
+                OWNERS.remove(display);
                 INDICATORS.remove(owner);
                 return;
             }
             INDICATORS.put(owner, display);
-            OWNERS.put(display, owner);
             return;
         }
         display.update(owner);
@@ -124,6 +139,8 @@ public final class HealthIndicatorFeature implements DodoFeature {
     private static final class RuntimeHealthDisplay extends Display.TextDisplay {
         private float lastHealth = Float.NaN;
         private float lastMaximum = Float.NaN;
+        private float lastAbsorption = Float.NaN;
+        private boolean lastAbsorptionEffect;
 
         private RuntimeHealthDisplay(ServerLevel level) {
             super(EntityType.TEXT_DISPLAY, level);
@@ -151,10 +168,16 @@ public final class HealthIndicatorFeature implements DodoFeature {
             setPos(owner.getX(), owner.getY() + owner.getBbHeight() + NAME_OFFSET, owner.getZ());
             float health = owner.getHealth();
             float maximum = owner.getMaxHealth();
-            if (Float.compare(lastHealth, health) != 0 || Float.compare(lastMaximum, maximum) != 0) {
+            float absorption = owner.getAbsorptionAmount();
+            boolean absorptionEffect = owner.hasEffect(MobEffects.ABSORPTION);
+            if (Float.compare(lastHealth, health) != 0 || Float.compare(lastMaximum, maximum) != 0
+                    || Float.compare(lastAbsorption, absorption) != 0
+                    || lastAbsorptionEffect != absorptionEffect) {
                 ((HealthIndicatorTextDisplayAccessor) (Object) this).dodo$setText(healthText(owner));
                 lastHealth = health;
                 lastMaximum = maximum;
+                lastAbsorption = absorption;
+                lastAbsorptionEffect = absorptionEffect;
             }
         }
 

@@ -44,6 +44,24 @@ KNOWN_SETTINGS.put("my_setting", "Description shown in /dodosmpplugin settings l
 ```
 Read it anywhere with `DodoConfig.getInstance().getSetting("my_setting", false)`.
 
+Anti-cheat boolean settings use `/dodosmpplugin settings set anticheat <key> <true|false>`
+and `/dodosmpplugin settings list anticheat`. Keep their existing `anticheat_*` JSON keys;
+boolean values stay in `settings`. Numeric anticheat definitions live in
+`anticheat/AntiCheatSettings.java` and persist in `numeric_settings`; their defaults
+and ranges come from that definition map. Flat boolean command aliases remain compatible.
+Alert subscriptions use `settings add|remove anticheat alerts <player|UUID>` and the
+persistent `anticheat_alert_receivers` map; offline names bind to UUIDs on join.
+Operational commands are `/dodosmpplugin anticheat points|reset <player|UUID>` and
+`/dodosmpplugin anticheat ignore add|remove|list`. Exemptions persist in
+`anticheat_ignored_players`; all anti-cheat paths, including creative placement
+and direct warning scoring, must honor them. Warning reset must preserve other check state.
+`/dodosmpplugin anticheat enforce` enables prevention and disabled checks while
+preserving explicit ignored-player entries and warning weights. Anticheat setbacks
+must never grant fresh movement grace; legitimate server teleports keep their allowance.
+FastPlace uses a bounded burst budget (default six blocks, one token per 200 ms),
+not a strict minimum interval per click. It adds kick points only when
+`anticheat_fastplace_punish` is explicitly true; preserve this false-positive protection.
+
 ## Key API Facts (Mojang Mappings, 1.21.11)
 
 These differ significantly from older Fabric tutorials (Yarn-mapped):

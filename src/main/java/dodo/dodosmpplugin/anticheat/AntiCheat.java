@@ -15,8 +15,6 @@ import net.minecraft.tags.BlockTags;
 import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.ai.attributes.Attributes;
-import net.minecraft.world.item.BlockItem;
-import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.AABB;
@@ -31,45 +29,93 @@ import java.util.WeakHashMap;
 /** Server-thread-only checks. Vanilla remains responsible for permissions, collisions and inventory validity. */
 public final class AntiCheat {
     public enum Rate {
-        PLACE(8, 16), BREAK(16, 30), ATTACK(12, 24), PACKET(80, 120), MOVE(40, 25), CLIENT_TICK(40, 25),
+        BREAK(16, 30), ATTACK(12, 24), PACKET(80, 120), MOVE(40, 25), CLIENT_TICK(40, 25),
         INVENTORY(64, 60), VEHICLE(40, 25);
         final double burst, perSecond;
         Rate(double burst, double perSecond) { this.burst = burst; this.perSecond = perSecond; }
     }
 
     private static final Map<ServerPlayer, State> STATES = new WeakHashMap<>();
+    // Separate from movement/combat state: placement is also enforced in creative.
+    private static final Map<ServerPlayer, PlacementCadence> PLACEMENTS = new WeakHashMap<>();
 
     private static final class State {
         final MiningProgress mining = new MiningProgress();
         final EnumMap<Rate, ActionBudget> rates = new EnumMap<>(Rate.class);
         long lastLog = Long.MIN_VALUE;
         int suppressed;
+        final WarningWindow warnings = new WarningWindow();
+        boolean monitorMode;
+        boolean kickIssued;
         final ActionBudget corrections = new ActionBudget(4, 10, System.nanoTime());
         long motionTime = System.nanoTime();
         int motionTick;
         double movementCredit = 3;
         int graceUntil;
         int hoverTicks;
-        double lastY;
         Vec3 safePosition;
+        boolean correctingMovement;
+        int airSampleTick;
+        double airSampleY;
     }
 
     private AntiCheat() {}
 
+    public record WarningStatus(int points, int threshold, int windowSeconds, boolean monitor,
+                                boolean ignored, Map<ViolationType, Integer> byType) {}
+
+    public static boolean ignored(ServerPlayer player) {
+        return DodoConfig.getInstance().isAntiCheatIgnored(player.getUUID(), player.getGameProfile().name());
+    }
+
+    /** Read current, unexpired points without creating a player state or granting movement grace. */
+    public static WarningStatus warningStatus(ServerPlayer player) {
+        boolean ignored = ignored(player);
+        if (ignored) remove(player);
+        int window = AntiCheatSettings.number(AntiCheatSettings.WINDOW);
+        State s = STATES.get(player);
+        boolean monitor = !enforcing();
+        if (s != null && s.monitorMode != monitor) {
+            s.warnings.clear();
+            s.monitorMode = monitor;
+        }
+        long now = System.nanoTime();
+        return new WarningStatus(s == null ? 0 : s.warnings.points(now, window * 1_000_000_000L),
+                AntiCheatSettings.number(AntiCheatSettings.THRESHOLD), window, monitor, ignored,
+                s == null ? Map.of() : s.warnings.byType(now, window * 1_000_000_000L));
+    }
+
+    /** Resets only warnings; movement budgets, placement cadence and an issued disconnect remain intact. */
+    public static int resetWarnings(ServerPlayer player) {
+        int previous = warningStatus(player).points();
+        State s = STATES.get(player);
+        if (s != null) {
+            s.warnings.clear();
+            s.lastLog = Long.MIN_VALUE;
+            s.suppressed = 0;
+        }
+        return previous;
+    }
+
     public static boolean active(ServerPlayer player) {
-        boolean active = DodoConfig.getInstance().isEnabled(AntiCheatFeature.ID)
-                && !player.isCreative() && !player.isSpectator();
-        if (!active) STATES.remove(player);
-        return active;
+        if (ignored(player)) { remove(player); return false; }
+        boolean enabled = DodoConfig.getInstance().isEnabled(AntiCheatFeature.ID) && !player.isSpectator();
+        // Creative placement still uses shared log/correction throttles, even
+        // though movement and combat checks remain exempt in this game mode.
+        if (!enabled) STATES.remove(player);
+        return enabled && !player.isCreative();
     }
 
     private static State state(ServerPlayer player) {
         return STATES.computeIfAbsent(player, p -> {
             State s = new State();
             s.motionTick = p.tickCount;
-            s.lastY = p.getY();
             s.safePosition = p.position();
-            s.graceUntil = p.tickCount + 40;
+            // Loading/teleport acknowledgements are handled by vanilla. New
+            // state must not create a free movement bypass at every reconnect.
+            s.graceUntil = p.tickCount;
+            s.airSampleTick = p.tickCount;
+            s.airSampleY = p.getY();
             return s;
         });
     }
@@ -79,26 +125,65 @@ public final class AntiCheat {
     }
 
     /** Returns true when the action must be cancelled. Logs are throttled across all checks per player. */
-    public static boolean violation(ServerPlayer player, String reason) {
+    public static boolean violation(ServerPlayer player, ViolationType type, String reason) {
+        DodoConfig config = DodoConfig.getInstance();
+        if (ignored(player)) { remove(player); return false; }
+        if (!config.isEnabled(AntiCheatFeature.ID) || player.isSpectator()) return false;
         State s = state(player);
         long now = System.nanoTime();
+        boolean monitorMode = !enforcing();
+        if (s.monitorMode != monitorMode) {
+            s.warnings.clear();
+            s.monitorMode = monitorMode;
+        }
+        int windowSeconds = AntiCheatSettings.number(AntiCheatSettings.WINDOW);
+        int threshold = AntiCheatSettings.number(AntiCheatSettings.THRESHOLD);
+        // Fast manual clicks and automation can produce the same valid packets.
+        // Keep placement prevention, but require explicit opt-in before it can punish.
+        int weight = type == ViolationType.FASTPLACE && !config.getSetting("anticheat_fastplace_punish", false)
+                ? 0 : AntiCheatSettings.weight(type);
+        var update = s.warnings.record(type, weight, now, windowSeconds * 1_000_000_000L,
+                AntiCheatSettings.number(AntiCheatSettings.WARNING_INTERVAL) * 1_000_000L);
+        if (!update.counted()) {
+            s.suppressed = Math.min(Integer.MAX_VALUE - 1, s.suppressed) + 1;
+            return !monitorMode;
+        }
+        String message = "[AntiCheat] " + player.getGameProfile().name() + " (" + player.getUUID()
+                + "): " + type.id() + " / " + reason + " (+" + update.added() + ", " + update.points()
+                + "/" + threshold + " points in " + windowSeconds + "s) @ "
+                + player.level().dimension().identifier() + " " + player.blockPosition().toShortString();
+        // Every counted warning reaches selected receivers, independently of console throttling.
+        alert(player, message);
         if (s.lastLog == Long.MIN_VALUE || now - s.lastLog >= 5_000_000_000L) {
-            String message = "[AntiCheat] " + player.getGameProfile().name() + " (" + player.getUUID()
-                    + "): " + reason + " @ " + player.blockPosition().toShortString()
-                    + " [additional flags: " + s.suppressed + "]";
-            DodosmpPlugin.LOGGER.warn(message);
-            if (DodoConfig.getInstance().getSetting("anticheat_alerts", false)) {
-                for (ServerPlayer admin : player.level().getServer().getPlayerList().getPlayers()) {
-                    if (new PermissionCheck.Require(Permissions.COMMANDS_GAMEMASTER)
-                            .check(admin.createCommandSourceStack().permissions())) {
-                        admin.sendSystemMessage(Component.literal(message));
-                    }
-                }
-            }
+            DodosmpPlugin.LOGGER.warn("{} [coalesced detections: {}]", message, s.suppressed);
             s.lastLog = now;
             s.suppressed = 0;
         } else s.suppressed++;
-        return !DodoConfig.getInstance().getSetting("anticheat_log_only", false);
+        if (!monitorMode && !config.getSetting("anticheat_disable_kick", false)
+                && update.added() > 0 && update.points() >= threshold && !s.kickIssued && player.connection != null) {
+            s.kickIssued = true;
+            String kicked = "[AntiCheat] Kicked " + player.getGameProfile().name() + ": " + update.points()
+                    + " points in " + windowSeconds + "s; last check: " + type.id();
+            DodosmpPlugin.LOGGER.warn(kicked);
+            alert(player, kicked);
+            player.connection.disconnect(Component.literal("DodoSMP anticheat: too many warnings ("
+                    + update.points() + "/" + threshold + " points in " + windowSeconds + "s). Last: " + type.id()));
+        }
+        return !monitorMode;
+    }
+
+    public static boolean receivesAlerts(ServerPlayer player) {
+        DodoConfig config = DodoConfig.getInstance();
+        return config.receivesAntiCheatAlerts(player.getUUID(), player.getGameProfile().name())
+                || config.getSetting("anticheat_alerts", false)
+                && new PermissionCheck.Require(Permissions.COMMANDS_GAMEMASTER)
+                    .check(player.createCommandSourceStack().permissions());
+    }
+
+    private static void alert(ServerPlayer offender, String message) {
+        for (ServerPlayer receiver : offender.level().getServer().getPlayerList().getPlayers()) {
+            if (receivesAlerts(receiver)) receiver.sendSystemMessage(Component.literal(message));
+        }
     }
 
     public static boolean rate(ServerPlayer player, Rate rate, String group) {
@@ -110,7 +195,14 @@ public final class AntiCheat {
         // rewriting attributes or resetting bucket credit on a weapon swap.
         double cost = rate == Rate.ATTACK ? Math.min(1, rate.perSecond /
                 Math.max(rate.perSecond, player.getAttributeValue(Attributes.ATTACK_SPEED) * 2)) : 1;
-        return budget.take(cost, now) || !violation(player, "rate/" + rate.name().toLowerCase(java.util.Locale.ROOT));
+        ViolationType type = switch (rate) {
+            case BREAK -> ViolationType.FASTBREAK;
+            case ATTACK -> ViolationType.COMBAT;
+            case INVENTORY -> ViolationType.INVENTORY;
+            case VEHICLE -> ViolationType.VEHICLE;
+            default -> ViolationType.PACKETS;
+        };
+        return budget.take(cost, now) || !violation(player, type, "rate/" + rate.name().toLowerCase(java.util.Locale.ROOT));
     }
 
     public static MiningProgress mining(ServerPlayer player) { return state(player).mining; }
@@ -121,6 +213,32 @@ public final class AntiCheat {
 
     public static boolean correction(ServerPlayer player) {
         return state(player).corrections.take(1, System.nanoTime());
+    }
+
+    private static boolean placementEnabled(ServerPlayer player) {
+        if (ignored(player)) { remove(player); return false; }
+        return DodoConfig.getInstance().isEnabled(AntiCheatFeature.ID) && !player.isSpectator()
+                && !DodoConfig.getInstance().getSetting("anticheat_disable_fastplace", false);
+    }
+
+    public static boolean canPlace(ServerPlayer player) {
+        if (!placementEnabled(player)) {
+            PLACEMENTS.remove(player);
+            return true;
+        }
+        PlacementCadence cadence = PLACEMENTS.computeIfAbsent(player, p -> new PlacementCadence());
+        long now = System.nanoTime();
+        if (cadence.ready(now, AntiCheatSettings.number(AntiCheatSettings.PLACE_INTERVAL),
+                AntiCheatSettings.number(AntiCheatSettings.PLACE_BURST))) return true;
+        if (!cadence.warnForRejection(now)) return !enforcing();
+        return !violation(player, ViolationType.FASTPLACE, "sustained placement budget exceeded");
+    }
+
+    public static void placed(ServerPlayer player) {
+        if (placementEnabled(player)) {
+            PLACEMENTS.computeIfAbsent(player, p -> new PlacementCadence()).placed(System.nanoTime(),
+                    AntiCheatSettings.number(AntiCheatSettings.PLACE_INTERVAL), AntiCheatSettings.number(AntiCheatSettings.PLACE_BURST));
+        }
     }
 
     public static void miningTick(ServerPlayer player) {
@@ -137,7 +255,7 @@ public final class AntiCheat {
         if (!check(player, "reach")) return true;
         // Check before ray traversal: never load remote chunks for a client-selected coordinate.
         if (!player.isWithinBlockInteractionRange(pos, .25)) {
-            return !violation(player, "block reach");
+            return !violation(player, ViolationType.REACH, "block reach");
         }
         if (!player.level().hasChunkAt(pos)) return false;
         Vec3 center = Vec3.atCenterOf(pos);
@@ -147,7 +265,7 @@ public final class AntiCheat {
             if (visible(player, center.add(face.getStepX() * .49,
                     face.getStepY() * .49, face.getStepZ() * .49), pos)) return true;
         }
-        return !violation(player, "block through wall");
+        return !violation(player, ViolationType.WALL, "block through wall");
     }
 
     private static boolean visible(ServerPlayer player, Vec3 point, BlockPos target) {
@@ -156,7 +274,7 @@ public final class AntiCheat {
         return hit.getType() == HitResult.Type.MISS || hit.getBlockPos().equals(target);
     }
 
-    public static boolean useBlock(ServerPlayer player, ItemStack stack, BlockHitResult hit) {
+    public static boolean useBlock(ServerPlayer player, BlockHitResult hit) {
         if (!blockReach(player, hit.getBlockPos())) return false;
         if (check(player, "reach")) {
             Vec3 p = hit.getLocation();
@@ -165,10 +283,10 @@ public final class AntiCheat {
                     || p.x < pos.getX() - .001 || p.x > pos.getX() + 1.001
                     || p.y < pos.getY() - .001 || p.y > pos.getY() + 1.001
                     || p.z < pos.getZ() - .001 || p.z > pos.getZ() + 1.001) {
-                return !violation(player, "invalid block hit");
+                return !violation(player, ViolationType.INVALID_PACKET, "invalid block hit");
             }
         }
-        return !(stack.getItem() instanceof BlockItem) || rate(player, Rate.PLACE, "fastplace");
+        return true; // Actual successful block placement is checked by AntiCheatBlockItemMixin.
     }
 
     public static boolean attack(ServerPlayer player, Entity target) {
@@ -176,9 +294,9 @@ public final class AntiCheat {
         if (!check(player, "reach")) return true;
         // Uses the actual held item's AttackRange component, including scythes and spears.
         if (!player.isWithinAttackRange(target.getBoundingBox(), .25)) {
-            return !violation(player, "attack reach");
+            return !violation(player, ViolationType.REACH, "attack reach");
         }
-        if (!player.hasLineOfSight(target)) return !violation(player, "attack through wall");
+        if (!player.hasLineOfSight(target)) return !violation(player, ViolationType.WALL, "attack through wall");
         return true;
     }
 
@@ -216,11 +334,11 @@ public final class AntiCheat {
         if (!packet.isOnGround() || !check(p, "movement") || specialMovement(p)) return packet.isOnGround();
         double x = packet.getX(p.getX()), y = packet.getY(p.getY()), z = packet.getZ(p.getZ());
         if (!Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)
-                || p.position().distanceToSqr(new Vec3(x, y, z)) > 100) return !violation(p, "invalid ground position");
+                || p.position().distanceToSqr(new Vec3(x, y, z)) > 100) return !violation(p, ViolationType.INVALID_PACKET, "invalid ground position");
         AABB destination = p.getBoundingBox().move(x - p.getX(), y - p.getY(), z - p.getZ());
         if (supported(p, destination)) return true;
         // Do not cancel the falling movement: let vanilla accumulate and apply fall damage.
-        return !violation(p, "unsupported onGround");
+        return !violation(p, ViolationType.GROUND, "unsupported onGround");
     }
 
     private static boolean supported(ServerPlayer p, AABB box) {
@@ -252,12 +370,12 @@ public final class AntiCheat {
             // Delayed packets may represent more than one physics tick. Current
             // step/jump attributes are read at every packet, including after swaps.
             if (Double.isFinite(rise) && rise > verticalAllowance * Math.clamp(ticks, 1, 20) + .001
-                    && violation(p, "vertical step/high jump")) return false;
+                    && violation(p, ViolationType.SPEED, "vertical step/high jump")) return false;
         }
         double dx = packet.getX(p.getX()) - p.getX(), dz = packet.getZ(p.getZ()) - p.getZ();
         if (!Double.isFinite(dx) || !Double.isFinite(dz)) return true; // Vanilla disconnects invalid packets.
         double distance = Math.hypot(dx, dz);
-        if (distance > s.movementCredit + 1.0e-5) return !violation(p, "horizontal speed");
+        if (distance > s.movementCredit + 1.0e-5) return !violation(p, ViolationType.SPEED, "horizontal speed");
         s.movementCredit -= distance;
         return true;
     }
@@ -269,29 +387,52 @@ public final class AntiCheat {
         boolean supported = supported(p, p.getBoundingBox());
         if (supported) s.safePosition = p.position();
         if (specialMovement(p) || unusualSurface(p) || supported || p.hurtTime > 0 || p.hurtMarked || serverImpulse(p)
-                || p.tickCount < s.graceUntil || p.getY() - s.lastY < -.04) {
+                || p.tickCount < s.graceUntil) {
             s.hoverTicks = 0;
-        } else if (++s.hoverTicks > Math.max(80,
+            s.airSampleTick = p.tickCount;
+            s.airSampleY = p.getY();
+        } else {
+            s.hoverTicks++;
+            // Evaluate actual downward progress over a window. Tiny oscillating
+            // drops must not reset the flight timer on every other packet.
+            if (p.tickCount - s.airSampleTick >= 20) {
+                if (p.getY() < s.airSampleY - Math.max(.5, p.getAttributeValue(Attributes.GRAVITY) * 6)) s.hoverTicks = 0;
+                s.airSampleTick = p.tickCount;
+                s.airSampleY = p.getY();
+            }
+        }
+        if (s.hoverTicks > Math.max(80,
                 40 + 4 * p.getAttributeValue(Attributes.JUMP_STRENGTH) / p.getAttributeValue(Attributes.GRAVITY))) {
-            if (violation(p, "air hover/fly")) {
-                Vec3 safe = s.safePosition;
-                p.connection.teleport(safe.x, safe.y, safe.z, p.getYRot(), p.getXRot());
+            if (violation(p, ViolationType.FLY, "air hover/fly")) {
+                setback(p, s.safePosition);
             }
             s.hoverTicks = 0;
         }
-        s.lastY = p.getY();
     }
 
     public static void teleported(ServerPlayer p) {
         State s = STATES.get(p);
         if (s == null) return;
-        s.graceUntil = p.tickCount + 40;
+        if (!s.correctingMovement) s.graceUntil = p.tickCount + 40;
         s.hoverTicks = 0;
+        s.airSampleTick = p.tickCount;
+        s.airSampleY = p.getY();
         s.safePosition = p.position();
-        s.lastY = p.getY();
         s.mining.clear();
     }
 
-    public static void remove(ServerPlayer player) { STATES.remove(player); }
-    public static void clear() { STATES.clear(); }
+    public static void setback(ServerPlayer player) { setback(player, player.position()); }
+
+    private static void setback(ServerPlayer player, Vec3 position) {
+        State s = state(player);
+        s.correctingMovement = true;
+        try {
+            player.connection.teleport(position.x, position.y, position.z, player.getYRot(), player.getXRot());
+        } finally {
+            s.correctingMovement = false;
+        }
+    }
+
+    public static void remove(ServerPlayer player) { STATES.remove(player); PLACEMENTS.remove(player); }
+    public static void clear() { STATES.clear(); PLACEMENTS.clear(); }
 }
