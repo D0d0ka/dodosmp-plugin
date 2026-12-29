@@ -42,6 +42,8 @@ public class DodoCommand {
         KNOWN_SETTINGS.put(OptimizationFeature.DISABLE_HEALTH_INDEX, "Lülitab elunäitude elusolendite indeksi välja");
         KNOWN_SETTINGS.put(OptimizationFeature.DISABLE_BREWING_REUSE, "Lülitab pruulimisaluste muutumatu pudeliseisu massiivi taaskasutuse välja");
         KNOWN_SETTINGS.put(OptimizationFeature.DISABLE_HOPPER_BOX_CACHE, "Lülitab hopper'ite korjamisala geomeetria vahemälu välja");
+        KNOWN_SETTINGS.put(OptimizationFeature.DISABLE_GOAL_FLAG_CHECKS, "Lülitab mobide AI tühjade keelulippude kiire kontrolli välja");
+        KNOWN_SETTINGS.put(OptimizationFeature.DISABLE_MOVEMENT_BLOCKPOS_CACHE, "Lülitab entity liikumise plokikoordinaatide taaskasutuse välja");
         KNOWN_SETTINGS.put(CombatLogFeature.DURATION, "Combat tag duration in seconds (1–3600, default 30)");
         KNOWN_SETTINGS.put(CombatLogFeature.MAX_DISTANCE, "Maximum horizontal X/Z distance from an opponent in blocks (Y ignored; 0 = unrestricted, default 0)");
         KNOWN_SETTINGS.put("auto_reload", "Jooksutab /reload automaatselt, kui crafting feature'i toggledatakse");
@@ -89,7 +91,9 @@ public class DodoCommand {
                     .then(Commands.literal("list")
                         .executes(DodoCommand::executeSettingsList)
                         .then(Commands.literal("anticheat")
-                            .executes(ctx -> executeSettingsList(ctx, true))))
+                            .executes(ctx -> executeSettingsList(ctx, true)))
+                        .then(Commands.literal("optimization")
+                            .executes(DodoCommand::executeOptimizationSettingsList)))
                     .then(Commands.literal("add")
                         .then(alertReceiverCommand(true))
                         .then(Commands.literal("rule")
@@ -107,6 +111,7 @@ public class DodoCommand {
                                 .executes(DodoCommand::executeRemoveRule))))
                     .then(Commands.literal("set")
                         .then(antiCheatSettingsCommand())
+                        .then(optimizationSettingsCommand())
                         .then(combatNumberSetting(CombatLogFeature.DURATION, 1, 3600))
                         .then(combatNumberSetting(CombatLogFeature.MAX_DISTANCE, 0, 1000000))
                         .then(Commands.literal("anti_xray_block")
@@ -126,7 +131,7 @@ public class DodoCommand {
                                 .executes(DodoCommand::executeJoinMessageSet)))
                         .then(Commands.argument("key", StringArgumentType.word())
                             .suggests((ctx, b) -> {
-                                KNOWN_SETTINGS.keySet().stream().filter(key -> !isAntiCheatSetting(key)).forEach(b::suggest);
+                                KNOWN_SETTINGS.keySet().stream().filter(key -> !isAntiCheatSetting(key) && !isOptimizationSetting(key)).forEach(b::suggest);
                                 return b.buildFuture();
                             })
                             .then(Commands.argument("value", BoolArgumentType.bool())
@@ -184,6 +189,45 @@ public class DodoCommand {
 
     private static boolean isAntiCheatSetting(String key) {
         return key.startsWith("anticheat_");
+    }
+
+    private static boolean isOptimizationSetting(String key) {
+        return key.startsWith(OptimizationFeature.SETTING_PREFIX);
+    }
+
+    private static String settingCommandName(String key) {
+        if (isOptimizationSetting(key)) return "optimization " + key.substring(OptimizationFeature.SETTING_PREFIX.length());
+        return (isAntiCheatSetting(key) ? "anticheat " : "") + key;
+    }
+
+    private static LiteralArgumentBuilder<CommandSourceStack> optimizationSettingsCommand() {
+        return Commands.literal("optimization")
+                .then(Commands.argument("optimization_key", StringArgumentType.word())
+                    .suggests((ctx, b) -> {
+                        KNOWN_SETTINGS.keySet().stream().filter(DodoCommand::isOptimizationSetting)
+                                .map(key -> key.substring(OptimizationFeature.SETTING_PREFIX.length())).forEach(b::suggest);
+                        return b.buildFuture();
+                    })
+                    .then(Commands.argument("value", BoolArgumentType.bool()).executes(ctx -> {
+                        String key = OptimizationFeature.SETTING_PREFIX + StringArgumentType.getString(ctx, "optimization_key");
+                        if (!KNOWN_SETTINGS.containsKey(key)) {
+                            ctx.getSource().sendFailure(Component.literal("Unknown optimization setting. Use /dodosmpplugin settings list optimization."));
+                            return 0;
+                        }
+                        return setBooleanSetting(ctx, key, BoolArgumentType.getBool(ctx, "value"));
+                    })));
+    }
+
+    private static int executeOptimizationSettingsList(CommandContext<CommandSourceStack> ctx) {
+        var config = DodoConfig.getInstance();
+        var sb = new StringBuilder("=== DodoSMP Optimization Settings ===\n");
+        sb.append("Module: ").append(config.isEnabled(OptimizationFeature.ID) ? "ON" : "OFF").append("\n");
+        KNOWN_SETTINGS.forEach((key, description) -> {
+            if (isOptimizationSetting(key)) sb.append(settingCommandName(key)).append(" = ")
+                    .append(config.getSetting(key, false)).append(" — ").append(description).append("\n");
+        });
+        ctx.getSource().sendSystemMessage(Component.literal(sb.toString().trim()));
+        return 1;
     }
 
     private static LiteralArgumentBuilder<CommandSourceStack> antiCheatAdminCommand() {
@@ -423,7 +467,7 @@ public class DodoCommand {
             }
             boolean val = config.getSetting(entry.getKey(), false);
             sb.append(val ? "[ON]  " : "[OFF] ")
-              .append(isAntiCheatSetting(entry.getKey()) ? "anticheat " : "").append(entry.getKey())
+              .append(settingCommandName(entry.getKey()))
               .append(" — ").append(entry.getValue()).append("\n");
         }
         if (antiCheatOnly) {
@@ -452,6 +496,10 @@ public class DodoCommand {
     private static int executeSettingsSet(CommandContext<CommandSourceStack> ctx) {
         String key = StringArgumentType.getString(ctx, "key");
         boolean value = BoolArgumentType.getBool(ctx, "value");
+        return setBooleanSetting(ctx, key, value);
+    }
+
+    private static int setBooleanSetting(CommandContext<CommandSourceStack> ctx, String key, boolean value) {
 
         if (!KNOWN_SETTINGS.containsKey(key) || key.equals("join_message") || key.equals("anti_xray_block")
                 || AntiCheatSettings.NUMBERS.containsKey(key) || CombatLogFeature.isNumericSetting(key)) {
@@ -464,7 +512,7 @@ public class DodoCommand {
         config.setSetting(key, value);
         config.save();
         ctx.getSource().sendSystemMessage(Component.literal(
-            "Setting '" + (isAntiCheatSetting(key) ? "anticheat " : "") + key + "' set to " + value + "."));
+            "Setting '" + settingCommandName(key) + "' set to " + value + "."));
         return 1;
     }
 

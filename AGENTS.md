@@ -104,3 +104,6 @@ Missing feature keys default to `true`. Missing setting keys default to `false`.
 - Preserve weapon/tool swaps and all existing attribute/component changes, including scythe range, attack damage, attack speed, mining speed, movement speed, and knockback.
 - Anti-cheat checks must honor the server's current legitimate attributes, item components, effects, and vanilla swapping semantics. Attribute swapping itself must not be flagged as cheating.
 - Mining checks must allow vanilla's current-tool/current-attribute calculation after a swap; do not replace it with accumulated historical tool speeds that remove the benefit of swapping.
+
+# updating
+- after each change make a new version of the mod. Change the version in gradle.properties

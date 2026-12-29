@@ -18,10 +18,13 @@ import java.util.Set;
 /** Conservative entity optimizations; never reduce world simulation tick rates. */
 public final class OptimizationFeature implements DodoFeature {
     public static final String ID = "optimization";
+    public static final String SETTING_PREFIX = "optimization_";
     public static final String DISABLE_XP_MERGE = "optimization_disable_xp_merge";
     public static final String DISABLE_HEALTH_INDEX = "optimization_disable_health_index";
     public static final String DISABLE_BREWING_REUSE = "optimization_disable_brewing_reuse";
     public static final String DISABLE_HOPPER_BOX_CACHE = "optimization_disable_hopper_box_cache";
+    public static final String DISABLE_GOAL_FLAG_CHECKS = "optimization_disable_goal_flag_checks";
+    public static final String DISABLE_MOVEMENT_BLOCKPOS_CACHE = "optimization_disable_movement_blockpos_cache";
     public static final int MAX_XP_STACK = 1024;
     private static final Map<ServerLevel, Set<LivingEntity>> LIVING_ENTITIES = new IdentityHashMap<>();
 
@@ -54,6 +57,14 @@ public final class OptimizationFeature implements DodoFeature {
 
     public static boolean cacheHopperBox() {
         return enabled(DISABLE_HOPPER_BOX_CACHE);
+    }
+
+    public static boolean optimizeGoalFlags() {
+        return enabled(DISABLE_GOAL_FLAG_CHECKS);
+    }
+
+    public static boolean cacheMovementBlockPos() {
+        return enabled(DISABLE_MOVEMENT_BLOCKPOS_CACHE);
     }
 
     /** A snapshot because creating a health display adds an entity to the world. */

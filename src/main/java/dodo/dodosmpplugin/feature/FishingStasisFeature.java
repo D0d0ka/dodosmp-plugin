@@ -4,11 +4,13 @@ import dodo.dodosmpplugin.DodoConfig;
 import dodo.dodosmpplugin.DodoFeature;
 import dodo.dodosmpplugin.stasis.StasisData;
 import dodo.dodosmpplugin.stasis.StasisHook;
+import dodo.dodosmpplugin.stasis.StasisMarker;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerEntityEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.minecraft.core.BlockPos;
+import net.minecraft.network.protocol.game.ClientboundRemoveEntitiesPacket;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -33,6 +35,7 @@ public final class FishingStasisFeature implements DodoFeature {
     public static final String ID = "fishing_stasis";
     private static final String BINDING = "dodosmp_stasis_hook";
     private static final Map<UUID, FishingHook> LOADED = new HashMap<>();
+    private static final Map<UUID, StasisMarker> MARKERS = new HashMap<>();
 
     @Override public String getId() { return ID; }
     public static boolean enabled() { return DodoConfig.getInstance().isEnabled(ID); }
@@ -42,13 +45,16 @@ public final class FishingStasisFeature implements DodoFeature {
     }
 
     @Override public void register() {
-        ServerLifecycleEvents.SERVER_STARTING.register(server -> LOADED.clear());
-        ServerLifecycleEvents.SERVER_STOPPED.register(server -> LOADED.clear());
+        ServerLifecycleEvents.SERVER_STARTING.register(server -> { LOADED.clear(); MARKERS.clear(); });
+        ServerLifecycleEvents.SERVER_STOPPED.register(server -> { LOADED.clear(); MARKERS.clear(); });
         ServerEntityEvents.ENTITY_LOAD.register((entity, level) -> {
             if (entity instanceof FishingHook hook) LOADED.put(hook.getUUID(), hook);
         });
         ServerEntityEvents.ENTITY_UNLOAD.register((entity, level) -> {
-            if (entity instanceof FishingHook hook) LOADED.remove(hook.getUUID(), hook);
+            if (entity instanceof FishingHook hook) {
+                LOADED.remove(hook.getUUID(), hook);
+                removeMarker(hook);
+            }
         });
         // Check before entity ticks, also when the old chunk stopped ticking after a teleport.
         ServerTickEvents.START_SERVER_TICK.register(server -> {
@@ -71,11 +77,17 @@ public final class FishingStasisFeature implements DodoFeature {
             hook.discard();
             return;
         }
+        boolean wasDetached = detached(hook);
         ((StasisHook) hook).dodo$setDetached(true);
+        if (!wasDetached) {
+            // Remove the already-rendered line immediately, including for nearby observers.
+            level.getChunkSource().sendToTrackingPlayers(hook, new ClientboundRemoveEntitiesPacket(hook.getId()));
+        }
         if (owner.fishing == hook) owner.fishing = null;
         var old = data(level.getServer()).get(hook.getUUID());
         data(level.getServer()).put(new StasisData.Entry(hook.getUUID(), owner.getUUID(), level.dimension(),
                 hook.position(), old == null ? StasisData.KEEP : old.release()));
+        updateMarker(hook);
     }
 
     /** Called at the beginning of use, before vanilla reads the player's single fishing field. */
@@ -174,6 +186,26 @@ public final class FishingStasisFeature implements DodoFeature {
         if (entry != null && !entry.position().equals(hook.position())) {
             store.put(new StasisData.Entry(entry.hook(), entry.owner(), entry.dimension(), hook.position(), entry.release()));
         }
+        updateMarker(hook);
+    }
+
+    public static StasisMarker markerFor(FishingHook hook) { return MARKERS.get(hook.getUUID()); }
+
+    private static void updateMarker(FishingHook hook) {
+        if (hook.isRemoved()) return;
+        var marker = markerFor(hook);
+        if (marker == null || marker.isRemoved()) {
+            marker = new StasisMarker(hook);
+            if (!((ServerLevel) hook.level()).addFreshEntity(marker)) return;
+            MARKERS.put(hook.getUUID(), marker);
+        } else {
+            marker.follow(hook);
+        }
+    }
+
+    private static void removeMarker(FishingHook hook) {
+        var marker = MARKERS.remove(hook.getUUID());
+        if (marker != null && !marker.isRemoved()) marker.discard();
     }
 
     public static boolean onGoldPlate(FishingHook hook) {
@@ -188,6 +220,7 @@ public final class FishingStasisFeature implements DodoFeature {
     }
 
     public static void removed(FishingHook hook, Entity.RemovalReason reason) {
+        removeMarker(hook);
         if (reason.shouldDestroy() && detached(hook) && hook.level() instanceof ServerLevel level) {
             data(level.getServer()).remove(hook.getUUID());
         }

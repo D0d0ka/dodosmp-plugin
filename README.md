@@ -4,6 +4,17 @@
 
 The `optimization` module is enabled by default and includes:
 
+- **Mob AI empty-flag fast path:** avoid per-flag membership checks when a goal
+  has no control flags or the selector has no disabled controls. Running goals,
+  priorities, preemption, callback order and AI tick frequency stay vanilla. Live
+  flag changes are read on every check; no AI decisions are cached or delayed.
+- **Movement BlockPos reuse:** entities reuse one immutable movement/support
+  coordinate while its X/Y/Z remain identical. This reduces repeated temporary
+  objects for mobs and dropped farm items. Vanilla still evaluates the current
+  supporting block, fences/walls, vertical offsets and fresh block properties on
+  every query. Crossing a block boundary or changing support recalculates the
+  coordinate immediately; no friction, jump, collision or attribute values are
+  cached.
 - **Health indicator entity index:** load/unload events maintain a per-world list
   of living entities. Health indicators still update every server tick, but no
   longer scan dropped items, XP orbs, projectiles and their own text displays.
@@ -40,25 +51,41 @@ bottleneck.
 
 Toggle immediately with `/dodosmpplugin enable optimization` or
 `/dodosmpplugin disable optimization`. Each optimization also has an independent
-setting (all default to `false`):
+setting (all default to `false`). Use `/dodosmpplugin settings list optimization`
+to list them and `/dodosmpplugin settings set optimization <key> <true|false>`
+to change one:
 
 | Setting | When `true` |
 | --- | --- |
-| `optimization_disable_xp_merge` | Restore vanilla XP merge groups |
-| `optimization_disable_health_index` | Restore scanning all entities for health indicators |
-| `optimization_disable_brewing_reuse` | Restore vanilla bottle-array allocation |
-| `optimization_disable_hopper_box_cache` | Restore vanilla pickup-box allocation |
+| `disable_xp_merge` | Restore vanilla XP merge groups |
+| `disable_health_index` | Restore scanning all entities for health indicators |
+| `disable_brewing_reuse` | Restore vanilla bottle-array allocation |
+| `disable_hopper_box_cache` | Restore vanilla pickup-box allocation |
+| `disable_goal_flag_checks` | Restore vanilla AI control-flag checks |
+| `disable_movement_blockpos_cache` | Restore vanilla movement-coordinate allocation |
 
-For example: `/dodosmpplugin settings set optimization_disable_brewing_reuse true`.
+For example: `/dodosmpplugin settings set optimization disable_xp_merge true`.
+Autocomplete suggests short keys inside the group. Existing flat command aliases
+(such as `settings set optimization_disable_xp_merge true`) remain compatible.
+The JSON keys are still `optimization_*` booleans inside `settings`, so existing
+configs need no migration.
 No reload/restart is needed. Already merged orbs keep their XP when disabled and
 continue to be collected normally. Vanilla clients need no mod.
 
 Regression tests compare enabled/disabled paths for every brewing/transfer tick,
 all eight bottle occupancy patterns, live item movement, moving hopper minecarts,
-entity unload/reload and dimension changes. A warmed allocation check measures
+entity unload/reload and dimension changes. Mob tests compare exact goal callback
+traces, priorities, flag mutations and live toggles; exercise every flag/disabled
+combination; and compare movement coordinates/jump properties across support
+shapes, offsets and negative coordinate boundaries. Grouped command tests cover
+completion, persistence, invalid keys, permissions and legacy aliases.
+A warmed allocation check measures
 20,000 unchanged brewing ticks and hopper queries when JVM allocation counters
 are available; it checks memory allocation rather than asserting machine-specific
-TPS or timing gains.
+TPS or timing gains. Additional allocation checks cover repeated movement queries
+and a busy goal selector. JVM escape analysis can already eliminate goal iterator
+allocations; the AI fast path reduces unnecessary membership checks rather than
+promising further allocation savings there.
 
 ## Fishing stasis
 
@@ -86,9 +113,14 @@ The plate exception is checked against the actual block when the chunk loads.
 Toggle with `/dodosmpplugin enable fishing_stasis` or
 `/dodosmpplugin disable fishing_stasis`. Disabling removes persistent bobbers as
 their chunks tick. Existing attribute swapping and normal pearl landing rules
-remain in effect. Vanilla clients need no mod; a distant bobber's rendering still
-depends on the client tracking its owner, while its server pressure-plate behavior
-is independent of that rendering and network latency.
+remain in effect. Vanilla clients need no mod. Detaching immediately hides the
+bobber and its fishing line from its owner and nearby observers, replacing the
+visual with a small red-and-white marker at the bobber's position. The original
+bobber stays hidden after chunk reloads and for new arrivals, while its server
+physics and pressure-plate behavior continue normally. The marker follows the
+bobber, never triggers pressure plates, and disappears when the bobber is removed
+or its chunk unloads; it is recreated after loading. It needs no resource pack.
+Ordinary active casts retain their normal visible bobber and line.
 
 ## Setup
 

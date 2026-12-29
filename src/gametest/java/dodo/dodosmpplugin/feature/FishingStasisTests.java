@@ -36,6 +36,77 @@ import java.util.Set;
 import java.util.UUID;
 
 public final class FishingStasisTests {
+    @GameTest
+    public void detachedLineDisappearsForExistingAndFutureObservers(GameTestHelper test) throws Exception {
+        var config = DodoConfig.getInstance();
+        boolean enabled = config.isEnabled(FishingStasisFeature.ID);
+        config.setEnabled(FishingStasisFeature.ID, true);
+        var owner = player(test, "LineOwner");
+        var observer = player(test, "LineObserver");
+        BlockPos plate = test.absolutePos(new BlockPos(2, 2, 2));
+        var level = test.getLevel();
+        level.setBlockAndUpdate(plate.below(), Blocks.STONE.defaultBlockState());
+        level.setBlockAndUpdate(plate, Blocks.HEAVY_WEIGHTED_PRESSURE_PLATE.defaultBlockState());
+        FishingHook hook = cast(owner, new ItemStack(Items.FISHING_ROD), plate);
+        FishingHook current = null;
+        try {
+            test.assertTrue(hook.broadcastToPlayer(observer), "Ordinary cast remains visible with its normal line");
+            trackFor(hook, owner);
+            trackFor(hook, observer);
+            FishingStasisFeature.detach(hook, owner);
+            int id = hook.getId();
+            test.assertTrue(sawRemoval(owner, id), "Owner receives immediate client removal when hook detaches");
+            test.assertTrue(sawRemoval(observer, id), "Nearby observer receives immediate client removal too");
+            test.assertFalse(hook.broadcastToPlayer(observer), "Detached hook cannot reappear when tracking refreshes");
+            test.assertFalse(hook.broadcastToPlayer(player(test, "NewObserver")), "New arrivals never receive a detached fishing line");
+            var marker = FishingStasisFeature.markerFor(hook);
+            test.assertTrue(marker != null && !marker.isRemoved() && marker.getType() == EntityType.TEXT_DISPLAY,
+                    "Detached bobber has a visible vanilla marker with no fishing-line renderer");
+            test.assertTrue(marker.broadcastToPlayer(observer), "Marker stays visible even when original hook is hidden");
+            test.assertTrue(marker.isIgnoringBlockTriggers(), "Visual marker cannot add pressure-plate weight");
+            test.assertFalse(marker.shouldBeSaved(), "Runtime marker is not persisted as an orphan entity");
+            hook.tick();
+            test.assertFalse(hook.isRemoved(), "Client removal preserves the real server bobber");
+            test.assertTrue(level.getBlockState(plate).getValue(BlockStateProperties.POWER) > 0,
+                    "Hidden bobber still holds its pressure plate down");
+            current = cast(owner, new ItemStack(Items.FISHING_ROD), plate);
+            test.assertTrue(current.broadcastToPlayer(observer) && owner.fishing == current,
+                    "A new rod has a normal visible cast while old stasis hook stays hidden");
+            hook.setPos(hook.position().add(0.25, 0, 0));
+            hook.tick();
+            test.assertTrue(marker.position().equals(hook.position()), "Marker follows server bobber motion");
+            FishingStasisFeature.detach(hook, owner);
+            test.assertTrue(FishingStasisFeature.markerFor(hook) == marker, "Repeated detach does not duplicate the marker");
+            test.assertTrue(owner.fishing == current, "Updating old marker preserves new active cast");
+            hook.discard();
+            test.assertTrue(marker.isRemoved() && FishingStasisFeature.markerFor(hook) == null,
+                    "Removing real hook also removes its marker");
+            test.succeed();
+        } finally {
+            hook.discard();
+            if (current != null) current.discard();
+            config.setEnabled(FishingStasisFeature.ID, enabled);
+        }
+    }
+
+    private static boolean sawRemoval(PacketPlayer player, int id) {
+        return player.packets.stream().anyMatch(packet -> packet instanceof
+                net.minecraft.network.protocol.game.ClientboundRemoveEntitiesPacket removed
+                && removed.getEntityIds().contains(id));
+    }
+
+    private static void trackFor(FishingHook hook, ServerPlayer player) throws Exception {
+        var map = ((net.minecraft.server.level.ServerLevel) hook.level()).getChunkSource().chunkMap;
+        var field = net.minecraft.server.level.ChunkMap.class.getDeclaredField("entityMap");
+        field.setAccessible(true);
+        var tracked = ((it.unimi.dsi.fastutil.ints.Int2ObjectMap<?>) field.get(map)).get(hook.getId());
+        var seen = tracked.getClass().getDeclaredField("seenBy");
+        seen.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        var viewers = (Set<net.minecraft.server.network.ServerPlayerConnection>) seen.get(tracked);
+        viewers.add(player.connection);
+    }
+
     @GameTest(maxTicks = 160)
     public void boundRodsPersistenceGatewayAndRejoin(GameTestHelper test) throws Exception {
         var config = DodoConfig.getInstance();
@@ -86,20 +157,27 @@ public final class FishingStasisTests {
             test.assertTrue(FishingStasisFeature.onGoldPlate(second), "Gold plate is detected from the hook collision box");
             test.assertFalse(FishingStasisFeature.onGoldPlate(first), "Iron plate has normal reconnect behavior");
             test.assertTrue(level.getBlockState(iron).getValue(BlockStateProperties.POWER) > 0, "Detached hook actually holds iron plate down");
-            test.assertTrue(level.getBlockState(gold).getValue(BlockStateProperties.POWER) > 0, "Detached hook actually holds gold plate down");
+            test.assertTrue(level.getBlockState(gold).getValue(BlockStateProperties.POWER) == 1,
+                    "Detached hook holds gold plate down without extra weight from visual marker");
 
             // Genuine entity save/load, not just an index round-trip; no duplicate or new rod binding.
             var output = TagValueOutput.createWithContext(ProblemReporter.DISCARDING, level.registryAccess());
             test.assertTrue(first.save(output), "Detached vanilla fishing bobber can be serialized");
             UUID firstId = first.getUUID();
+            var firstMarker = FishingStasisFeature.markerFor(first);
             first.remove(Entity.RemovalReason.UNLOADED_TO_CHUNK);
             test.assertTrue(FishingStasisFeature.data(level.getServer()).get(firstId) != null, "Chunk unload preserves index");
+            test.assertTrue(firstMarker != null && firstMarker.isRemoved(), "Chunk unload removes runtime marker");
             first = (FishingHook) EntityType.loadEntityRecursive(output.buildResult(), level, EntitySpawnReason.LOAD, entity -> entity);
             test.assertTrue(first != null && first.getUUID().equals(firstId) && FishingStasisFeature.detached(first), "Chunk NBT restores the same persistent hook");
+            test.assertFalse(first.broadcastToPlayer(friend), "Reloaded detached bobber stays hidden without respawning its line");
             hooks.add(first);
             level.addFreshEntity(first);
             first.tick();
             test.assertFalse(first.isRemoved(), "Restored hook ticks across dimensions without owner resolution");
+            var restoredMarker = FishingStasisFeature.markerFor(first);
+            test.assertTrue(restoredMarker != null && !restoredMarker.isRemoved() && restoredMarker != firstMarker,
+                    "Loading hook recreates exactly one fresh line-free marker");
             var store = FishingStasisFeature.data(level.getServer());
             var savedIndex = StasisData.TYPE.codec().encodeStart(NbtOps.INSTANCE, store).getOrThrow();
             var restoredIndex = StasisData.TYPE.codec().parse(NbtOps.INSTANCE, savedIndex).getOrThrow();
@@ -242,13 +320,20 @@ public final class FishingStasisTests {
         return hook;
     }
 
-    private static ServerPlayer player(GameTestHelper test, String name) {
+    private static final class PacketPlayer extends ServerPlayer {
+        final ArrayList<Packet<?>> packets = new ArrayList<>();
+        PacketPlayer(net.minecraft.server.level.ServerLevel level, GameProfile profile) {
+            super(level.getServer(), level, profile, ClientInformation.createDefault());
+        }
+    }
+
+    private static PacketPlayer player(GameTestHelper test, String name) {
         var level = test.getLevel();
         var profile = new GameProfile(UUID.randomUUID(), name);
-        var player = new ServerPlayer(level.getServer(), level, profile, ClientInformation.createDefault());
+        var player = new PacketPlayer(level, profile);
         var connection = new Connection(PacketFlow.SERVERBOUND) {
             @Override public boolean isConnected() { return true; }
-            @Override public void send(Packet<?> packet, ChannelFutureListener listener, boolean flush) { }
+            @Override public void send(Packet<?> packet, ChannelFutureListener listener, boolean flush) { player.packets.add(packet); }
         };
         new ServerGamePacketListenerImpl(level.getServer(), connection, player, CommonListenerCookie.createInitial(profile, false));
         player.connection.handleAcceptPlayerLoad(new net.minecraft.network.protocol.game.ServerboundPlayerLoadedPacket());

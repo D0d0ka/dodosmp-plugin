@@ -26,6 +26,12 @@ public abstract class FishingStasisHookMixin extends Projectile implements Stasi
     @Override public boolean dodo$isDetached() { return dodo$detached; }
     @Override public void dodo$setDetached(boolean detached) { dodo$detached = detached; }
 
+    @Override public boolean broadcastToPlayer(ServerPlayer player) {
+        // Vanilla clients always draw a line for a visible fishing hook with an owner.
+        // Detached hooks keep their server physics but never re-enter client tracking.
+        return !dodo$detached && super.broadcastToPlayer(player);
+    }
+
     @Inject(method = "tick", at = @At("HEAD"), cancellable = true)
     private void dodo$persistentTick(CallbackInfo ci) {
         if (level().isClientSide()) return;

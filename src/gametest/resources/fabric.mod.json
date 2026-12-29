@@ -5,6 +5,6 @@
   "name": "DodoSMP server tests",
   "environment": "server",
   "entrypoints": {
-    "fabric-gametest": ["dodo.dodosmpplugin.antixray.AntiXrayTests", "dodo.dodosmpplugin.anticheat.AntiCheatTests", "dodo.dodosmpplugin.feature.HealthIndicatorTests", "dodo.dodosmpplugin.feature.ScytheShieldTests", "dodo.dodosmpplugin.feature.CombatLogTests", "dodo.dodosmpplugin.feature.FishingStasisTests", "dodo.dodosmpplugin.feature.OptimizationTests", "dodo.dodosmpplugin.feature.OptimizationWorkTests"]
+    "fabric-gametest": ["dodo.dodosmpplugin.antixray.AntiXrayTests", "dodo.dodosmpplugin.anticheat.AntiCheatTests", "dodo.dodosmpplugin.feature.HealthIndicatorTests", "dodo.dodosmpplugin.feature.ScytheShieldTests", "dodo.dodosmpplugin.feature.CombatLogTests", "dodo.dodosmpplugin.feature.FishingStasisTests", "dodo.dodosmpplugin.feature.OptimizationTests", "dodo.dodosmpplugin.feature.OptimizationWorkTests", "dodo.dodosmpplugin.feature.OptimizationMobTests"]
   }
 }

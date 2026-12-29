@@ -7,6 +7,8 @@
 		"OptimizationExperienceOrbMixin",
 		"OptimizationBrewingStandMixin",
 		"OptimizationHopperMixin",
+		"OptimizationGoalSelectorMixin",
+		"OptimizationMovementBlockPosMixin",
 		"FishingStasisHookMixin",
 		"FishingStasisSaveMixin",
 		"FishingStasisRodMixin",
