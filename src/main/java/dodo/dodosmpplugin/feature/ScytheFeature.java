@@ -52,6 +52,12 @@ public class ScytheFeature implements DodoFeature {
         return isScythe(attacker.getMainHandItem());
     }
 
+    public static boolean reversesShieldDirection(LivingEntity attacker) {
+        // Vanilla entityAttackRange reads getActiveItem(), which can remain the
+        // used scythe during an item swap. Carry its shield angle with its reach.
+        return isScytheAttack(attacker) || isScythe(attacker.getActiveItem());
+    }
+
     public static void pull(LivingEntity target, LivingEntity attacker,
                             double strength, double x, double z) {
         var before = target.getDeltaMovement();

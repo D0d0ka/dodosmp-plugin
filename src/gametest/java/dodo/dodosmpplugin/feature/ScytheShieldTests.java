@@ -14,12 +14,153 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.component.BlocksAttacks;
 import net.minecraft.world.item.enchantment.Enchantments;
+import net.minecraft.world.item.enchantment.EnchantmentHelper;
+import net.minecraft.world.inventory.AnvilMenu;
+import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.List;
+import java.util.stream.Stream;
 
 public final class ScytheShieldTests {
+    @GameTest
+    public void swappedScytheReachAlsoReversesShieldDirection(GameTestHelper test) {
+        var config = DodoConfig.getInstance();
+        boolean enabled = config.isEnabled("scythe");
+        var level = test.getLevel();
+        var attacker = test.makeMockPlayer(GameType.SURVIVAL);
+        var defender = EntityType.ZOMBIE.create(level, EntitySpawnReason.COMMAND);
+        test.assertTrue(defender != null, "Swap defender can be created");
+        try {
+            config.setEnabled("scythe", true);
+            var origin = test.absolutePos(new net.minecraft.core.BlockPos(1, 2, 1));
+            defender.setPos(origin.getX(), origin.getY(), origin.getZ());
+            attacker.setPos(origin.getX(), origin.getY(), origin.getZ() + 4);
+            ItemStack shield = new ItemStack(Items.SHIELD);
+            var blocking = shield.get(DataComponents.BLOCKS_ATTACKS);
+            shield.set(DataComponents.BLOCKS_ATTACKS, new BlocksAttacks(0,
+                    blocking.disableCooldownScale(), blocking.damageReductions(), blocking.itemDamage(),
+                    blocking.bypassedBy(), blocking.blockSound(), blocking.disableSound()));
+            defender.setItemSlot(EquipmentSlot.OFFHAND, shield);
+            defender.startUsingItem(InteractionHand.OFF_HAND);
+            var source = level.damageSources().playerAttack(attacker);
+
+            for (var hoe : List.of(Items.WOODEN_HOE, Items.STONE_HOE, Items.COPPER_HOE,
+                    Items.IRON_HOE, Items.GOLDEN_HOE, Items.DIAMOND_HOE, Items.NETHERITE_HOE)) {
+                ItemStack scythe = new ItemStack(hoe);
+                ScytheFeature.updateRange(scythe);
+                attacker.setItemInHand(InteractionHand.MAIN_HAND, scythe);
+                attacker.startUsingItem(InteractionHand.MAIN_HAND);
+                // Preserve vanilla's active use stack while swapping the damage weapon.
+                ItemStack sword = new ItemStack(Items.DIAMOND_SWORD);
+                attacker.setItemInHand(InteractionHand.MAIN_HAND, sword);
+                test.assertTrue(attacker.getActiveItem() == scythe
+                                && attacker.entityAttackRange().equals(scythe.get(DataComponents.ATTACK_RANGE)),
+                        "Vanilla swap retains the active scythe's reach: " + hoe);
+                test.assertTrue(attacker.getWeaponItem() == sword,
+                        "Swap retains the sword as the damage weapon");
+                defender.setYHeadRot(0);
+                test.assertTrue(defender.applyItemBlocking(level, source, 4) == 0,
+                        "Swapped sword bypasses a shield facing the attacker: " + hoe);
+                defender.setYHeadRot(180);
+                test.assertTrue(defender.applyItemBlocking(level, source, 4) == 4,
+                        "Facing away blocks the swapped hit: " + hoe);
+                test.assertTrue(source.getSourcePosition().equals(attacker.position()),
+                        "Swap preserves the real damage source position");
+
+                config.setEnabled("scythe", false);
+                defender.setYHeadRot(0);
+                test.assertTrue(defender.applyItemBlocking(level, source, 4) == 4,
+                        "Disabled scythes do not grant swapped shield bypass");
+                config.setEnabled("scythe", true);
+                attacker.stopUsingItem();
+                test.assertTrue(defender.applyItemBlocking(level, source, 4) == 4,
+                        "Releasing the active scythe restores the sword's shield direction");
+            }
+            // Merely carrying a scythe in the other hand does not transfer its reach or angle.
+            attacker.setItemInHand(InteractionHand.OFF_HAND, new ItemStack(Items.IRON_HOE));
+            test.assertTrue(defender.applyItemBlocking(level, source, 4) == 4,
+                    "Idle offhand scythe does not grant shield bypass");
+            attacker.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.IRON_SPEAR));
+            attacker.startUsingItem(InteractionHand.MAIN_HAND);
+            attacker.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.DIAMOND_SWORD));
+            test.assertTrue(defender.applyItemBlocking(level, source, 4) == 4,
+                    "Swapped spear reach does not gain scythe shield bypass");
+            attacker.stopUsingItem();
+        } finally {
+            defender.discard();
+            attacker.discard();
+            config.setEnabled("scythe", enabled);
+        }
+        test.succeed();
+    }
+
+    @GameTest
+    public void knockbackFromTableAndAnvilHonorsScytheToggle(GameTestHelper test) {
+        var config = DodoConfig.getInstance();
+        boolean enabled = config.isEnabled("scythe");
+        var player = test.makeMockPlayer(GameType.SURVIVAL);
+        var knockback = test.getLevel().registryAccess().lookupOrThrow(Registries.ENCHANTMENT)
+                .getOrThrow(Enchantments.KNOCKBACK);
+        var tableEnchantments = test.getLevel().registryAccess().lookupOrThrow(Registries.ENCHANTMENT)
+                .getOrThrow(net.minecraft.tags.EnchantmentTags.IN_ENCHANTING_TABLE);
+        try {
+            for (boolean scythesEnabled : new boolean[] {true, false}) {
+                config.setEnabled("scythe", scythesEnabled);
+                for (var hoe : List.of(Items.WOODEN_HOE, Items.STONE_HOE, Items.COPPER_HOE,
+                        Items.IRON_HOE, Items.GOLDEN_HOE, Items.DIAMOND_HOE, Items.NETHERITE_HOE)) {
+                    ItemStack stack = new ItemStack(hoe);
+                    for (int level = 1; level <= 2; level++) {
+                        int power = knockback.value().getMinCost(level);
+                        var candidates = EnchantmentHelper.getAvailableEnchantmentResults(
+                                power, stack, Stream.of(knockback));
+                        int expectedLevel = level;
+                        test.assertTrue(candidates.stream().anyMatch(candidate -> candidate.level() == expectedLevel)
+                                        == scythesEnabled,
+                                "Table candidate Knockback " + level + " honors toggle: " + hoe);
+                    }
+                    // Exercise the table's full weighted selection, including its registry tag.
+                    boolean selected = false;
+                    var random = RandomSource.create(12345);
+                    for (int attempt = 0; attempt < 256; attempt++) {
+                        var enchantments = EnchantmentHelper.selectEnchantment(random, stack, 30,
+                                tableEnchantments.stream());
+                        selected |= enchantments.stream().anyMatch(candidate -> candidate.enchantment().is(Enchantments.KNOCKBACK));
+                    }
+                    test.assertTrue(selected == scythesEnabled, "Table selects Knockback only for enabled scythes: " + hoe);
+
+                    var anvil = new AnvilMenu(0, player.getInventory());
+                    var book = new ItemStack(Items.ENCHANTED_BOOK);
+                    book.enchant(knockback, 1);
+                    anvil.getSlot(0).set(stack.copy());
+                    anvil.getSlot(1).set(book);
+                    anvil.createResult();
+                    var result = anvil.getSlot(2).getItem();
+                    test.assertTrue(EnchantmentHelper.getItemEnchantmentLevel(knockback, result)
+                                    == (scythesEnabled ? 1 : 0),
+                            "Anvil book application honors toggle: " + hoe);
+                    if (scythesEnabled) {
+                        anvil.getSlot(0).set(result.copy());
+                        anvil.getSlot(1).set(book.copy());
+                        anvil.createResult();
+                        test.assertTrue(EnchantmentHelper.getItemEnchantmentLevel(knockback,
+                                        anvil.getSlot(2).getItem()) == 2,
+                                "Anvil upgrades Knockback I to II: " + hoe);
+                    }
+                }
+                test.assertTrue(knockback.value().canEnchant(new ItemStack(Items.IRON_SWORD)),
+                        "Sword Knockback remains available");
+                test.assertTrue(!knockback.value().canEnchant(new ItemStack(Items.IRON_PICKAXE)),
+                        "Other tools do not gain Knockback");
+            }
+        } finally {
+            player.discard();
+            config.setEnabled("scythe", enabled);
+        }
+        test.succeed();
+    }
+
     @GameTest
     public void elevatedShieldDirectionPreservesUpwardPull(GameTestHelper test) {
         var config = DodoConfig.getInstance();

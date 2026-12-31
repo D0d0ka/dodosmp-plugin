@@ -4,6 +4,11 @@
 	"compatibilityLevel": "JAVA_21",
 	"mixins": [
 		"ExampleMixin",
+		"BotPlayerListMixin",
+		"BotKnockbackMixin",
+		"ShopActivityMixin",
+		"ShopExpiryMixin",
+		"PregenerationServerMixin",
 		"OptimizationExperienceOrbMixin",
 		"OptimizationBrewingStandMixin",
 		"OptimizationHopperMixin",

@@ -1,5 +1,121 @@
 # dodosmp plugin
 
+## Chunk pregeneration
+
+Operators (level 2+) can pregenerate complete chunks around block coordinates
+X=0, Z=0 in the command's current dimension:
+
+```text
+/dodosmpplugin pregen start <radius> [circle|square]
+/dodosmpplugin pregen status
+/dodosmpplugin pregen pause
+/dodosmpplugin pregen resume
+/dodosmpplugin pregen cancel
+```
+
+The radius is in blocks (1–100,000), and the default shape is a circle. For
+example, `/dodosmpplugin pregen start 5000` fills a circle with a 5,000-block
+radius. Use `/dodosmpplugin pregen start 5000 square` to cover the square from
+X/Z=-5000 to X/Z=5000, suitable for a 10,000-block world border centered at 0,0.
+To target the Nether, use
+`/execute in minecraft:the_nether run dodosmpplugin pregen start 5000`.
+Nether radii use local block coordinates, without an 8:1 conversion. The console
+uses the Overworld unless a different dimension is selected with `/execute in`.
+
+Chunks intersecting the interior of the requested area are processed from the
+center outward. Because 0,0 lies at a chunk corner, even a one-block radius
+includes four chunks. Whole chunks are generated; vanilla generation also needs
+neighboring chunks outside the target area. Generation reaches `FULL` status,
+including terrain, structures, features and lighting, and reuses existing chunks.
+The world border is not changed and does not limit the requested area.
+
+One pregeneration job runs at a time across the server. It submits at most four
+requests per tick, with a 2 ms submission budget and at most eight requests in
+flight. Generation itself also costs server CPU, memory and disk space; the
+submission budget is not a limit on all generation work. Temporary loading
+tickets keep requests alive without forcing entity/block ticking, and are
+released before completed chunks are counted. The area iterator does not retain
+a list of all chunk coordinates. Progress is reported every 30 seconds and on
+request. Pausing stops new requests; pending requests may finish. Cancellation
+keeps generated chunks and waits for pending requests before another job can
+start. A chunk error stops new requests and reports an incomplete result. While
+generating or draining pending requests, the job prevents Minecraft's automatic
+empty-server pause. A paused job with no pending work allows the normal pause
+policy again; no server properties are changed.
+
+Generated chunks are saved through normal unloading and server saves. The tool
+does not force a global save; `/save-all flush` can be used after completion.
+Pause/resume state lasts only for the current server session. Stopping the
+server ends the job; after a restart, rerun the same command to cover the area,
+reusing chunks that have already been saved.
+
+## World border structure survey
+
+Operators can run `/dodosmpplugin worldborder calculate <count> [radius] [skip_variants]` to
+find a border diameter containing at least `count` complete copies of every
+generatable structure ID (including variants) in each loaded dimension.
+For example, `/dodosmpplugin worldborder calculate 3 10000` searches a square
+extending 10,000 blocks in each direction from each dimension's current border
+center. The default radius is 10,000; accepted radii are 16–100,000 blocks and
+counts are 1–1,000. Nether coordinates are local blocks, without an 8:1 conversion.
+
+Add the literal flag `skip_variants` to share a quota between variants of the same
+vanilla structure family. For example,
+`/dodosmpplugin worldborder calculate 3 10000 skip_variants` needs three ruined
+portals in total in a dimension, instead of three of every portal variant there.
+`/dodosmpplugin worldborder calculate 3 skip_variants` uses the default radius.
+Variants are separate when the flag is omitted. Start and status messages show
+the selected mode; progress, missing counts and limiting structure use group IDs.
+
+Grouped families are ruined portals (including the Nether variant), villages,
+mineshafts, shipwrecks and ocean ruins. Each dimension still has its own quotas.
+Other structures, custom IDs and unrelated jigsaw structures such as bastions,
+outposts, ancient cities and trial chambers remain separate. Every counted copy
+still has its full bounding box checked. Once a family has enough copies, all of
+its variant placements can be skipped. Actual structure IDs and start chunks
+remain the identity of a copy, so repeated reads cannot inflate a shared count.
+
+The survey visits seed placement cells in rings from each border center outward,
+and stronghold candidates from nearer to farther. It reads real structure starts
+and confirms the full bounding boxes of selected copies, including the outer edge
+of the final block. Once `count` complete copies of a structure ID fit inside the
+search area, that ID is ignored. A placement is skipped entirely when all of its
+structure IDs have enough copies; shared placements continue for missing variants.
+Only the selected copies determine the border: their farthest outer edge sets
+the required diameter. It does not generate every candidate throughout the search
+square to compute widths. Up to one extra speculative request per placement may
+already be in flight when its quota is met; those results cannot increase counts
+or enlarge the recommended border. Duplicate saved starts do not count twice.
+
+It reports per-dimension diameters, centers, the limiting structure, and a common
+diameter if every dimension succeeds. Missing copies and failed chunk reads
+prevent a complete recommendation. A copy crossing the search area's edge does
+not fill its quota. The recommendation fits the retained confirmed copies; the
+quota-based early stop does not prove the absolute smallest border among every
+possible selection of copies. Structures absent from the dimension's
+generator/biomes are excluded; dungeons, geodes and other worldgen features that
+are not registered structures are not counted. Existing damaged structures are
+counted by saved bounding boxes; individual placed blocks are not inspected.
+
+Use `/dodosmpplugin worldborder status` for progress and
+`/dodosmpplugin worldborder cancel` to stop. One survey runs at a time; it also
+reports progress every 30 seconds. Work is incremental, with at most 16 pending
+chunk requests and a 2 ms budget for submitting new requests each tick. Random
+spread structures are calculated directly from their seed-based placement cells;
+strongholds use their precomputed ring positions. The survey no longer tests
+every placement at every chunk coordinate. Frequency reduction, exclusion zones
+and negative coordinates are preserved. Custom placement classes use a grid
+fallback, also subject to per-type quotas. Progress includes cells skipped after
+their quota is met and reports completed types and checked chunks separately.
+No world-size list of candidates is retained.
+Placement candidates are still verified against actual saved/generated starts
+and loaded only to `STRUCTURE_STARTS`, which
+can create and save new chunk metadata and still costs CPU/disk time. Cancelling
+stops further requests; up to 16 already submitted requests can finish.
+No border changes are applied automatically. Use the reported `/worldborder`
+commands in the corresponding dimension to apply a result. Rerun after changing
+world generation data or when a larger search area is needed.
+
 ## Server optimization
 
 The `optimization` module is enabled by default and includes:
@@ -165,6 +281,9 @@ Knockback can be applied to hoes using an enchanted book at an anvil or through
 enchanting. Other tools and projectile hits keep their normal behavior.
 For shield blocking, scythe melee hits count as coming from the opposite direction:
 the defender must face away from the attacker with their shield raised to block them.
+When an item swap retains the active scythe's reach, the melee hit also retains
+this reversed shield direction. It ends when the active scythe is released or
+the scythe feature is disabled.
 
 Use `/dodosmpplugin disable scythe` or `/dodosmpplugin enable scythe` to toggle
 the feature. Held/inventory hoes update on the next server tick; stored hoes
@@ -633,3 +752,141 @@ same dimension teleports the player to the boundary along the route to the inten
 landing point, preserving the intended landing height. All active opponents' limits
 are respected. A pearl landing in another dimension leaves the player at their
 current position in their current dimension. Normal pearl damage still applies.
+
+## Shop
+
+`shop` is enabled by default and can be toggled immediately:
+
+```mcfunction
+/dodosmpplugin enable shop
+/dodosmpplugin disable shop
+/shop
+/shop balance
+/shop pay <player> <amount>
+/shop buy shulker_box
+/shop buy elytra
+```
+
+Players earn **1 coin per 5 active minutes** (6000 server ticks). Balances and partial
+intervals are stored by UUID in the world's `data/dodosmp_shop.dat`, survive restarts
+and reconnects, and pause while the module is disabled. Dead players and spectators
+do not earn coins. After 60 seconds without changed movement input, looking, or a
+block/item/entity/inventory interaction, reward time pauses until activity resumes.
+Passive travel in water/minecarts and an indefinitely held key alone do not keep a
+player active. This is an inactivity heuristic, not protection against activity bots.
+
+The initial products are a permanent **shulker box for 12 coins** and an **elytra for
+48 coins**. The purchased elytra is unbreakable and expires **24 real hours after
+purchase**, including offline time and server downtime. Its UTC expiry is shown in
+the tooltip. The timestamp travels with the item through trading, containers and
+restarts; unloaded items disappear on their next server access. Expiry remains in
+force when the shop is disabled. Ordinary elytras are unaffected.
+
+Payments require an online recipient and a positive whole-number amount; self
+payments and overdrafts are rejected. Purchases require a free inventory slot and
+never drop the purchase on the ground because the inventory is full.
+
+## Bot players (1.2.12)
+
+Operators can create a physical, idle server-side player at their command position:
+
+```mcfunction
+/dodosmpplugin bot spawn Notch
+/dodosmpplugin bot spawn Notch stunslam_practice
+/dodosmpplugin bot list
+/dodosmpplugin bot remove Notch
+/dodosmpplugin bot clear
+```
+
+`spawn` accepts a Minecraft name (1–16 letters, numbers or underscores). It looks
+up the real account and its signed skin through Minecraft's profile services in
+the background, including on offline-mode servers. If the account does not exist,
+the service fails, or the lookup takes over 15 seconds, the bot gets a default
+skin. The command reports whether a player skin was found. A bot uses a separate
+UUID and never loads/saves a real player's inventory, permissions or player data.
+Its synthetic UUID is excluded from the username cache.
+
+Bots have vanilla player physics, collisions, gravity, knockback, water movement,
+health and damage. They appear in the player list and work with vanilla clients.
+The optional AI argument after the name accepts `idle` (default) or
+`stunslam_practice`. The practice bot receives an offhand shield, holds it up,
+and looks at the nearest living, non-spectator real player in its dimension,
+including eye height. It does not walk or attack. Shield activation delay,
+durability and stun cooldown remain vanilla; it raises the shield again when
+the cooldown ends. Other bots are ignored. `/dodosmpplugin bot list` shows each
+bot's selected AI. Up to 64 bots / pending requests are allowed;
+removing a pending bot cancels its spawn. Names are unique ignoring case, and a
+real player joining with the same name removes the bot. Dead bots are removed;
+bots are temporary and do not respawn or survive a restart. Disabling the `bots`
+feature removes all bots and cancels pending requests:
+
+```mcfunction
+/dodosmpplugin disable bots
+/dodosmpplugin enable bots
+```
+
+`/execute positioned ... run dodosmpplugin bot spawn <name>` can select a spawn
+position; `/execute in ...` selects the dimension. Server-controlled bots bypass
+client anti-cheat checks. Existing player attributes and swapping are unchanged.
+Future AI can implement `bot/BotController` and install it with
+`BotPlayer.setController(...)`; its server-thread tick runs before vanilla player
+physics. `BotController.IDLE` is the default.
+
+Bot physics and lifecycle regression test (Java 25):
+
+```bash
+./gradlew runGameTest -PgameTestFilter='dodosmp-plugin-tests:bot_tests_*'
+```
+
+Version 1.2.10 preserves melee knockback on bots after vanilla sends the motion
+packet. Bots keep the server-computed impulse instead of restoring the pre-hit
+velocity for a client to apply. Sword knockback, Knockback enchantments and
+elevated scythe pulls are covered by real melee attacks in the bot game tests.
+
+Administrators (op level 2+) and the server console can adjust shop coins:
+
+```mcfunction
+/dodosmpplugin settings add money <player> <amount>
+/dodosmpplugin settings remove money <player> <amount>
+```
+
+Use an online player's name or a UUID (also works offline). Amounts must be positive
+whole numbers. Removing more than the balance or adding beyond the maximum balance
+is rejected without changing the account. These commands work even with `shop`
+disabled, preserve unfinished playtime and persist with the world's shop data.
+
+Additional shop products:
+
+| Command | Purchase | Price |
+| --- | --- | --- |
+| `/shop buy experience_bottle` | 16 bottles o' enchanting | 2 coins |
+| `/shop buy sponge` | 1 dry sponge | 6 coins |
+| `/shop buy rename <name>` | Rename the main-hand item/stack | 5 coins |
+
+Example: `/shop buy rename &bIce &6Sword` gives the held item a name with aqua and
+gold text. Use `&0`–`&9` and `&a`–`&f` for colors (uppercase works too); `&r` resets
+the color. Names can contain spaces and 1–50 visible characters; formatting codes
+do not count toward that limit. The service replaces only the item's custom name,
+preserving its other components, enchantments, quantity and any shop elytra expiry.
+Renaming works with a full inventory; XP bottles and sponges require a free slot.
+Missing/invalid names, empty hands, insufficient balance and a disabled shop do not
+charge coins or change the item. These products also appear in `/shop` and purchase
+completion suggestions.
+
+Shop prices can be changed immediately by an operator (level 2+) or the console:
+
+```mcfunction
+/dodosmpplugin settings set shop price <item> <price>
+/dodosmpplugin settings set shop price sponge 10
+/dodosmpplugin settings list shop
+/dodosmpplugin settings list shop price sponge
+/shop prices
+```
+
+Supported IDs: `shulker_box`, `elytra`, `experience_bottle`, `sponge`, `rename`.
+Prices are positive integers (1–2147483647 coins). The XP price is for the entire
+16-bottle pack; the rename price is for one rename. Admin price commands work even
+when the shop is disabled. Prices persist as `shop_price_<item>` entries in
+`numeric_settings` in `config/dodosmp.json`; missing entries retain the original
+default prices. Every purchase, `/shop` and `/shop prices` reads the current price,
+so neither a restart nor `/reload` is needed.

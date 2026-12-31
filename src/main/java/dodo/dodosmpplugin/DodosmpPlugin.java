@@ -1,6 +1,8 @@
 package dodo.dodosmpplugin;
 
 import dodo.dodosmpplugin.command.DodoCommand;
+import dodo.dodosmpplugin.command.WorldBorderCommand;
+import dodo.dodosmpplugin.command.PregenerationCommand;
 import dodo.dodosmpplugin.feature.CheaperGoldenAppleFeature;
 import dodo.dodosmpplugin.feature.CraftableGodAppleFeature;
 import dodo.dodosmpplugin.feature.VodkaFeature;
@@ -13,6 +15,8 @@ import dodo.dodosmpplugin.feature.HealthIndicatorFeature;
 import dodo.dodosmpplugin.feature.CombatLogFeature;
 import dodo.dodosmpplugin.feature.FishingStasisFeature;
 import dodo.dodosmpplugin.feature.OptimizationFeature;
+import dodo.dodosmpplugin.feature.ShopFeature;
+import dodo.dodosmpplugin.feature.BotFeature;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.minecraft.resources.Identifier;
@@ -51,11 +55,15 @@ public class DodosmpPlugin implements ModInitializer {
                 new HealthIndicatorFeature(),
                 new CombatLogFeature(),
                 new FishingStasisFeature(),
-                new OptimizationFeature()
+                new OptimizationFeature(),
+                new ShopFeature(),
+                new BotFeature()
         );
 
         // Registreeri kõik feature'id (igaüks kontrollib ise, kas on config-is lubatud)
         features.forEach(DodoFeature::register);
+        WorldBorderCommand.registerEvents();
+        PregenerationCommand.registerEvents();
 
         // Registreeri /dodosmpplugin käsk
         CommandRegistrationCallback.EVENT.register(

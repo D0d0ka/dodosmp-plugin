@@ -23,6 +23,7 @@ public final class AntiCheatFeature implements DodoFeature {
             DodosmpPlugin.LOGGER.warn("[DodoSMP] Anticheat MONITOR mode: violations are allowed. Use /dodosmpplugin anticheat enforce to enable prevention.");
         }
         ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> {
+            if (handler.player instanceof dodo.dodosmpplugin.bot.BotPlayer) return;
             var config = DodoConfig.getInstance();
             boolean changed = config.resolveAntiCheatAlertReceiver(handler.player.getUUID(), handler.player.getGameProfile().name());
             changed |= config.resolveAntiCheatIgnoredPlayer(handler.player.getUUID(), handler.player.getGameProfile().name());

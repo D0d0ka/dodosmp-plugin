@@ -3,6 +3,7 @@ package dodo.dodosmpplugin.command;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.BoolArgumentType;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
+import com.mojang.brigadier.arguments.LongArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.context.CommandContext;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
@@ -14,6 +15,7 @@ import dodo.dodosmpplugin.DodoFeature;
 import dodo.dodosmpplugin.feature.AntiXrayFeature;
 import dodo.dodosmpplugin.feature.CombatLogFeature;
 import dodo.dodosmpplugin.feature.OptimizationFeature;
+import dodo.dodosmpplugin.feature.ShopFeature;
 import net.minecraft.commands.CommandBuildContext;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
@@ -46,6 +48,8 @@ public class DodoCommand {
         KNOWN_SETTINGS.put(OptimizationFeature.DISABLE_MOVEMENT_BLOCKPOS_CACHE, "Lülitab entity liikumise plokikoordinaatide taaskasutuse välja");
         KNOWN_SETTINGS.put(CombatLogFeature.DURATION, "Combat tag duration in seconds (1–3600, default 30)");
         KNOWN_SETTINGS.put(CombatLogFeature.MAX_DISTANCE, "Maximum horizontal X/Z distance from an opponent in blocks (Y ignored; 0 = unrestricted, default 0)");
+        ShopFeature.products().forEach(item -> KNOWN_SETTINGS.put(ShopFeature.priceKey(item),
+                "Shop price: settings set shop price " + item + " <price> (at least 1 coin)"));
         KNOWN_SETTINGS.put("auto_reload", "Jooksutab /reload automaatselt, kui crafting feature'i toggledatakse");
         KNOWN_SETTINGS.put("join_message", "Mängijale liitumisel saadetav sõnum (tühi tekst lülitab välja)");
         KNOWN_SETTINGS.put("anti_xray_block", "Dimensiooni peiteplokk: settings set anti_xray_block <dimension> <block>");
@@ -76,6 +80,9 @@ public class DodoCommand {
         dispatcher.register(
             Commands.literal("dodosmpplugin")
                 .requires(source -> PERMISSION_CHECK.check(source.permissions()))
+                .then(WorldBorderCommand.command())
+                .then(PregenerationCommand.command())
+                .then(dodo.dodosmpplugin.feature.BotFeature.command())
                 .then(antiCheatAdminCommand())
                 .then(Commands.literal("list")
                     .executes(ctx -> executeList(ctx, features)))
@@ -90,16 +97,19 @@ public class DodoCommand {
                 .then(Commands.literal("settings")
                     .then(Commands.literal("list")
                         .executes(DodoCommand::executeSettingsList)
+                        .then(shopPricesCommand(false))
                         .then(Commands.literal("anticheat")
                             .executes(ctx -> executeSettingsList(ctx, true)))
                         .then(Commands.literal("optimization")
                             .executes(DodoCommand::executeOptimizationSettingsList)))
                     .then(Commands.literal("add")
+                        .then(moneyCommand(true))
                         .then(alertReceiverCommand(true))
                         .then(Commands.literal("rule")
                             .then(Commands.argument("rule", StringArgumentType.string())
                                 .executes(DodoCommand::executeAddRule))))
                     .then(Commands.literal("remove")
+                        .then(moneyCommand(false))
                         .then(alertReceiverCommand(false))
                         .then(Commands.literal("rule")
                             .then(Commands.argument("rule_number", IntegerArgumentType.integer(1))
@@ -110,6 +120,7 @@ public class DodoCommand {
                                 })
                                 .executes(DodoCommand::executeRemoveRule))))
                     .then(Commands.literal("set")
+                        .then(shopPricesCommand(true))
                         .then(antiCheatSettingsCommand())
                         .then(optimizationSettingsCommand())
                         .then(combatNumberSetting(CombatLogFeature.DURATION, 1, 3600))
@@ -131,7 +142,7 @@ public class DodoCommand {
                                 .executes(DodoCommand::executeJoinMessageSet)))
                         .then(Commands.argument("key", StringArgumentType.word())
                             .suggests((ctx, b) -> {
-                                KNOWN_SETTINGS.keySet().stream().filter(key -> !isAntiCheatSetting(key) && !isOptimizationSetting(key)).forEach(b::suggest);
+                                KNOWN_SETTINGS.keySet().stream().filter(key -> !isAntiCheatSetting(key) && !isOptimizationSetting(key) && !key.startsWith("shop_price_")).forEach(b::suggest);
                                 return b.buildFuture();
                             })
                             .then(Commands.argument("value", BoolArgumentType.bool())
@@ -380,6 +391,71 @@ public class DodoCommand {
         return command;
     }
 
+    private static LiteralArgumentBuilder<CommandSourceStack> shopPricesCommand(boolean editable) {
+        var shop = Commands.literal("shop").executes(ctx -> showShopPrices(ctx.getSource()));
+        var prices = Commands.literal("price").executes(ctx -> showShopPrices(ctx.getSource()));
+        var item = Commands.argument("item", StringArgumentType.word())
+                .suggests((ctx, builder) -> net.minecraft.commands.SharedSuggestionProvider.suggest(ShopFeature.products(), builder))
+                .executes(ctx -> {
+                    String id = StringArgumentType.getString(ctx, "item");
+                    if (!validShopProduct(ctx.getSource(), id)) return 0;
+                    ctx.getSource().sendSystemMessage(Component.literal("[Shop] " + id + ": " + ShopFeature.price(id) + " coins."));
+                    return 1;
+                });
+        if (editable) item.then(Commands.argument("price", IntegerArgumentType.integer(1))
+                .executes(ctx -> {
+                    String id = StringArgumentType.getString(ctx, "item");
+                    if (!validShopProduct(ctx.getSource(), id)) return 0;
+                    int value = IntegerArgumentType.getInteger(ctx, "price");
+                    var config = DodoConfig.getInstance();
+                    config.setNumericSetting(ShopFeature.priceKey(id), value);
+                    config.save();
+                    ctx.getSource().sendSuccess(() -> Component.literal("[Shop] " + id + " price: " + value + " coins. Takes effect immediately."), true);
+                    return 1;
+                }));
+        return shop.then(prices.then(item));
+    }
+
+    private static boolean validShopProduct(CommandSourceStack source, String item) {
+        if (ShopFeature.products().contains(item)) return true;
+        source.sendFailure(Component.literal("[Shop] Unknown item. Available: " + String.join(", ", ShopFeature.products())));
+        return false;
+    }
+
+    private static int showShopPrices(CommandSourceStack source) {
+        source.sendSystemMessage(ShopFeature.priceList());
+        return 1;
+    }
+
+    private static LiteralArgumentBuilder<CommandSourceStack> moneyCommand(boolean add) {
+        return Commands.literal("money")
+                .then(Commands.argument("player", StringArgumentType.word())
+                    .suggests((ctx, builder) -> net.minecraft.commands.SharedSuggestionProvider.suggest(
+                            ctx.getSource().getServer().getPlayerList().getPlayers().stream()
+                                    .map(player -> player.getGameProfile().name()), builder))
+                    .then(Commands.argument("amount", LongArgumentType.longArg(1))
+                        .executes(ctx -> {
+                            var source = ctx.getSource();
+                            var target = resolveIdentity(source, StringArgumentType.getString(ctx, "player"));
+                            if (target == null) return 0;
+                            if (target.identity().startsWith("name:")) {
+                                source.sendFailure(Component.literal("Player is offline. Use their UUID to adjust an offline account."));
+                                return 0;
+                            }
+                            UUID uuid = UUID.fromString(target.identity());
+                            long amount = LongArgumentType.getLong(ctx, "amount");
+                            var data = ShopFeature.data(source.getServer());
+                            if (!(add ? data.credit(uuid, amount) : data.spend(uuid, amount))) {
+                                source.sendFailure(Component.literal(add ? "The amount would exceed the maximum balance."
+                                        : "Player does not have enough coins. Balance: " + data.get(uuid).coins()));
+                                return 0;
+                            }
+                            source.sendSuccess(() -> Component.literal("[Shop] " + target.name() + ": "
+                                    + (add ? "+" : "-") + amount + " coins. Balance: " + data.get(uuid).coins()), true);
+                            return 1;
+                        })));
+    }
+
     private static LiteralArgumentBuilder<CommandSourceStack> alertReceiverCommand(boolean add) {
         return Commands.literal("anticheat").then(Commands.literal("alerts")
                 .then(Commands.argument("player", StringArgumentType.word())
@@ -444,6 +520,12 @@ public class DodoCommand {
         StringBuilder sb = new StringBuilder(antiCheatOnly ? "=== DodoSMP Anticheat Settings ===\n" : "=== DodoSMP Settings ===\n");
         for (Map.Entry<String, String> entry : KNOWN_SETTINGS.entrySet()) {
             if (antiCheatOnly && !isAntiCheatSetting(entry.getKey())) continue;
+            if (entry.getKey().startsWith("shop_price_")) {
+                String item = entry.getKey().substring("shop_price_".length());
+                sb.append("shop price ").append(item).append(" = ").append(ShopFeature.price(item))
+                        .append(" — ").append(entry.getValue()).append("\n");
+                continue;
+            }
             if (CombatLogFeature.isNumericSetting(entry.getKey())) {
                 sb.append(entry.getKey()).append(" = ").append(CombatLogFeature.number(entry.getKey()))
                         .append(" — ").append(entry.getValue()).append("\n");
@@ -502,7 +584,7 @@ public class DodoCommand {
     private static int setBooleanSetting(CommandContext<CommandSourceStack> ctx, String key, boolean value) {
 
         if (!KNOWN_SETTINGS.containsKey(key) || key.equals("join_message") || key.equals("anti_xray_block")
-                || AntiCheatSettings.NUMBERS.containsKey(key) || CombatLogFeature.isNumericSetting(key)) {
+                || AntiCheatSettings.NUMBERS.containsKey(key) || CombatLogFeature.isNumericSetting(key) || key.startsWith("shop_price_")) {
             ctx.getSource().sendSystemMessage(Component.literal(
                 "Unknown setting: " + key + ". Use /dodosmpplugin settings list to see available settings."));
             return 0;

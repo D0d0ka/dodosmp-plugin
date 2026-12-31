@@ -19,7 +19,7 @@ public class ScytheLivingEntityMixin {
         Vec3 position = source.getSourcePosition();
         if (position != null && source.is(DamageTypes.PLAYER_ATTACK)
                 && source.getDirectEntity() instanceof Player player
-                && source.getEntity() == player && ScytheFeature.isScytheAttack(player)) {
+                && source.getEntity() == player && ScytheFeature.reversesShieldDirection(player)) {
             // Reflect the attack origin only for the blocking angle. Vanilla still
             // handles shield delay, damage, durability and effects with the real source.
             Vec3 defender = ((LivingEntity) (Object) this).position();

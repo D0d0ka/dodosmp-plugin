@@ -65,7 +65,8 @@ public final class AntiCheat {
                                 boolean ignored, Map<ViolationType, Integer> byType) {}
 
     public static boolean ignored(ServerPlayer player) {
-        return DodoConfig.getInstance().isAntiCheatIgnored(player.getUUID(), player.getGameProfile().name());
+        return player instanceof dodo.dodosmpplugin.bot.BotPlayer
+                || DodoConfig.getInstance().isAntiCheatIgnored(player.getUUID(), player.getGameProfile().name());
     }
 
     /** Read current, unexpired points without creating a player state or granting movement grace. */
