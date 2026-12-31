@@ -17,7 +17,7 @@ public class ScytheLivingEntityMixin {
             target = "Lnet/minecraft/world/damagesource/DamageSource;getSourcePosition()Lnet/minecraft/world/phys/Vec3;"))
     private Vec3 dodoReverseShieldDirection(DamageSource source) {
         Vec3 position = source.getSourcePosition();
-        if (position != null && source.is(DamageTypes.PLAYER_ATTACK)
+        if (position != null && (source.is(DamageTypes.PLAYER_ATTACK) || source.is(DamageTypes.MACE_SMASH))
                 && source.getDirectEntity() instanceof Player player
                 && source.getEntity() == player && ScytheFeature.reversesShieldDirection(player)) {
             // Reflect the attack origin only for the blocking angle. Vanilla still

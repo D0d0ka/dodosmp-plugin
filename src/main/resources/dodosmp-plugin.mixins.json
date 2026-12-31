@@ -26,6 +26,7 @@
 		"ScytheLivingEntityMixin",
 		"ScythePlayerMixin",
 		"ScytheEnchantmentMixin",
+		"ScytheEquipmentAccessor",
 		"AntiXrayPacketMixin",
 		"AntiXrayWorldMixin",
 		"AntiXraySectionMixin",

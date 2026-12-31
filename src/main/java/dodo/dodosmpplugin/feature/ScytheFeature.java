@@ -2,11 +2,13 @@ package dodo.dodosmpplugin.feature;
 
 import dodo.dodosmpplugin.DodoConfig;
 import dodo.dodosmpplugin.DodoFeature;
+import dodo.dodosmpplugin.mixin.ScytheEquipmentAccessor;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -53,9 +55,12 @@ public class ScytheFeature implements DodoFeature {
     }
 
     public static boolean reversesShieldDirection(LivingEntity attacker) {
-        // Vanilla entityAttackRange reads getActiveItem(), which can remain the
-        // used scythe during an item swap. Carry its shield angle with its reach.
-        return isScytheAttack(attacker) || isScythe(attacker.getActiveItem());
+        // A hotbar swap stops main-hand use immediately, but vanilla updates
+        // equipment attributes during the entity tick. Honor the same equipment
+        // snapshot in that interval, without extending it with a timed allowance.
+        ItemStack equipped = ((ScytheEquipmentAccessor) attacker).dodo$getLastEquipmentItems()
+                .getOrDefault(EquipmentSlot.MAINHAND, ItemStack.EMPTY);
+        return isScytheAttack(attacker) || isScythe(attacker.getActiveItem()) || isScythe(equipped);
     }
 
     public static void pull(LivingEntity target, LivingEntity attacker,

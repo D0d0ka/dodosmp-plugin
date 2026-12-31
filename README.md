@@ -281,9 +281,11 @@ Knockback can be applied to hoes using an enchanted book at an anvil or through
 enchanting. Other tools and projectile hits keep their normal behavior.
 For shield blocking, scythe melee hits count as coming from the opposite direction:
 the defender must face away from the attacker with their shield raised to block them.
-When an item swap retains the active scythe's reach, the melee hit also retains
-this reversed shield direction. It ends when the active scythe is released or
-the scythe feature is disabled.
+Item swaps also retain this reversed shield direction while the scythe is the
+active range item or the equipment snapshot still supplying vanilla attributes.
+Hotbar swaps stop main-hand use immediately, so the latter covers attacks before
+the next equipment update, including the mace's separate smash damage type.
+Disabling scythes disables this shield behavior too.
 
 Use `/dodosmpplugin disable scythe` or `/dodosmpplugin enable scythe` to toggle
 the feature. Held/inventory hoes update on the next server tick; stored hoes

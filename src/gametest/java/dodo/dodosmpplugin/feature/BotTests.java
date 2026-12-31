@@ -17,6 +17,99 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 public final class BotTests {
     @GameTest(maxTicks = 40)
+    public void hotbarScytheSwapBypassesPracticeBotShield(GameTestHelper test) {
+        var config = DodoConfig.getInstance();
+        boolean botsEnabled = config.isEnabled(BotFeature.ID);
+        boolean scythesEnabled = config.isEnabled("scythe");
+        config.setEnabled(BotFeature.ID, true);
+        config.setEnabled("scythe", true);
+        var level = test.getLevel();
+        for (int x = 0; x < 8; x++) for (int z = 0; z < 8; z++)
+            test.setBlock(new BlockPos(x, 1, z), Blocks.STONE);
+        var start = test.absolutePos(new BlockPos(3, 2, 3)).getBottomCenter();
+        var attacker = targetPlayer(test, "ScytheSwapTarget");
+        attacker.setPos(start.add(0, 0, 2));
+        attacker.setYRot(180);
+        attacker.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.ATTACK_DAMAGE).setBaseValue(4);
+        attacker.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.ATTACK_SPEED).setBaseValue(1024);
+        var bot = BotFeature.spawn(level, start, 0, 0, "DodoSwapBot", null,
+                dodo.dodosmpplugin.bot.BotAi.STUNSLAM_PRACTICE);
+        test.runAfterDelay(7, () -> {
+            try {
+                new dodo.dodosmpplugin.bot.StunslamPracticeController().tick(bot);
+                test.assertTrue(bot.isBlocking(), "Practice bot has an active vanilla shield");
+                var sword = new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.DIAMOND_SWORD);
+                attacker.setItemInHand(net.minecraft.world.InteractionHand.MAIN_HAND, sword);
+                bot.invulnerableTime = 0;
+                float health = bot.getHealth();
+                attacker.attack(bot);
+                test.assertTrue(bot.getHealth() == health, "Practice bot blocks a normal frontal sword hit");
+
+                var scythe = new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.IRON_HOE);
+                ScytheFeature.updateRange(scythe);
+                attacker.setItemInHand(net.minecraft.world.InteractionHand.MAIN_HAND, scythe);
+                bot.invulnerableTime = 0;
+                attacker.attack(bot);
+                test.assertTrue(bot.getHealth() < health, "Direct scythe bypasses practice bot shield");
+
+                attacker.getInventory().setItem(0, scythe);
+                attacker.getInventory().setItem(1, sword);
+                attacker.getInventory().setSelectedSlot(0);
+                attacker.doTick();
+                attacker.connection.handleSetCarriedItem(
+                        new net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket(1));
+                test.assertTrue(attacker.getMainHandItem() == sword && !attacker.isUsingItem(),
+                        "Real hotbar packet swaps to sword without an active use stack");
+                bot.setHealth(bot.getMaxHealth());
+                bot.invulnerableTime = 0;
+                health = bot.getHealth();
+                attacker.attack(bot);
+                test.assertTrue(bot.getHealth() < health, "Hotbar attribute swap bypasses practice bot shield");
+
+                attacker.doTick();
+                bot.setHealth(bot.getMaxHealth());
+                bot.invulnerableTime = 0;
+                health = bot.getHealth();
+                attacker.attack(bot);
+                test.assertTrue(bot.getHealth() == health, "Ordinary sword blocks again after equipment updates");
+
+                // Match the reported setup: scythe in hotbar 2, mace in hotbar 1.
+                var mace = new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.MACE);
+                attacker.getInventory().setItem(1, scythe);
+                attacker.getInventory().setItem(0, mace);
+                attacker.getInventory().setSelectedSlot(1);
+                attacker.doTick();
+                attacker.connection.handleSetCarriedItem(
+                        new net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket(0));
+                attacker.fallDistance = 2;
+                attacker.setOnGround(false);
+                test.assertTrue(mace.getItem().getItemDamageSource(attacker)
+                                .is(net.minecraft.world.damagesource.DamageTypes.MACE_SMASH),
+                        "Falling swapped mace uses the distinct mace smash damage type");
+                bot.setHealth(bot.getMaxHealth());
+                bot.invulnerableTime = 0;
+                health = bot.getHealth();
+                attacker.attack(bot);
+                test.assertTrue(bot.getHealth() < health, "Scythe 2 to mace 1 smash bypasses practice bot shield");
+
+                attacker.doTick();
+                attacker.fallDistance = 2;
+                bot.setHealth(bot.getMaxHealth());
+                bot.invulnerableTime = 0;
+                health = bot.getHealth();
+                attacker.attack(bot);
+                test.assertTrue(bot.getHealth() == health, "Unswapped mace smash remains blockable");
+            } finally {
+                BotFeature.remove(bot);
+                attacker.discard();
+                config.setEnabled(BotFeature.ID, botsEnabled);
+                config.setEnabled("scythe", scythesEnabled);
+            }
+            test.succeed();
+        });
+    }
+
+    @GameTest(maxTicks = 40)
     public void practiceAiFacesNearestPlayerAndUsesShield(GameTestHelper test) throws Exception {
         var config = DodoConfig.getInstance();
         boolean enabled = config.isEnabled(BotFeature.ID);
