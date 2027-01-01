@@ -8,6 +8,9 @@
 ## Farlands
 
 - `farlands` replaces the configured world border with disposable terrain in fully exterior chunks.
+- Terrain repeats in five 256-block square bands outward from the first exterior chunk: classic porous cliffs; the original pillars/shelves; long thin floating grass/dirt strips with trees, vines and furnished buildings; the original pillar geometry with deterministic random stable Minecraft blocks; then repeating triangular stepped terraces with deep turquoise channels. The cycle is 1,280 blocks. Keep generation deterministic, bounded, and independent of neighboring chunks.
+- The third band must have open gaps between its slices, with no solid base above the lowest bedrock layer or vertical cross-walls. Retain all seven furnished building types on floating platforms and trees with persistent leaves. The fifth band uses a seamless 64-block grid, with water channels only in the Overworld.
+- Generate buildings and furniture entirely inside their chunk, initialize block entities, and leave natural containers empty. Same-block state changes to natural furniture must not enter the player-block relocation ledger.
 - Never save Farlands terrain to region files, including after toggling the feature off or moving the border.
 - Farlands chunk loading runs on generation workers. Construct disposable protochunks directly; never call `ChunkMap.createEmptyChunk` there because it mutates the server-thread-only chunk type cache.
 - Preserve the compact player-block relocation ledger, including block entity contents. Rebuild only in already loaded exterior edge chunks, with bounded work per tick.

@@ -5,6 +5,7 @@ import dodo.dodosmpplugin.DodoFeature;
 import dodo.dodosmpplugin.DodosmpPlugin;
 import dodo.dodosmpplugin.farlands.TransientChunk;
 import dodo.dodosmpplugin.farlands.FarlandsPlayer;
+import dodo.dodosmpplugin.farlands.FarlandsTerrain;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerChunkEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
@@ -98,38 +99,28 @@ public final class FarlandsFeature implements DodoFeature {
         });
     }
 
-    /** Hash once per column; layered overhangs require no 3D noise or neighbor chunks. */
+    /** Height of the original pillar pattern, retained for callers using that band. */
     public static int top(long seed, int x, int z, int minY, int height) {
-        long h = seed ^ (long) Math.floorDiv(x, 4) * 341873128712L ^ (long) Math.floorDiv(z, 4) * 132897987541L;
-        h = (h ^ h >>> 33) * 0xff51afd7ed558ccdL;
-        return Math.min(minY + height - 33, Math.max(minY + 40, 100 + (int) (h & 127)));
+        return FarlandsTerrain.pillarTop(seed, x, z, minY, height);
     }
 
     public static void generate(ServerLevel level, ChunkAccess chunk) {
-        var material = level.dimension().equals(Level.NETHER) ? Blocks.NETHERRACK.defaultBlockState()
-                : level.dimension().equals(Level.END) ? Blocks.END_STONE.defaultBlockState() : Blocks.STONE.defaultBlockState();
-        int bottom = chunk.getMinY();
-        int floor = Math.min(bottom + chunk.getHeight() - 1, Math.max(bottom + 8, 63));
-        var pos = new BlockPos.MutableBlockPos();
-        for (int x = chunk.getPos().getMinBlockX(); x <= chunk.getPos().getMaxBlockX(); x++) {
-            for (int z = chunk.getPos().getMinBlockZ(); z <= chunk.getPos().getMaxBlockZ(); z++) {
-                int top = top(level.getSeed(), x, z, bottom, chunk.getHeight());
-                boolean pillar = Math.floorMod(x, 8) < 3 || Math.floorMod(z, 8) < 3;
-                for (int y = bottom; y <= top; y++) {
-                    if (y > floor && !pillar && Math.floorMod(y - floor, 24) > 4) continue;
-                    chunk.setBlockState(pos.set(x, y, z), y == bottom ? Blocks.BEDROCK.defaultBlockState() : material);
-                }
-            }
-        }
-        net.minecraft.world.level.levelgen.Heightmap.primeHeightmaps(chunk,
-                EnumSet.allOf(net.minecraft.world.level.levelgen.Heightmap.Types.class));
+        FarlandsTerrain.generate(level, chunk);
     }
 
     /** Called for every successful block change, including commands, pistons and multi-block items. */
     public static void changed(LevelChunk chunk, BlockPos pos, BlockState before, BlockState after) {
         if (!transientChunk(chunk) || before == null || before == after || !(chunk.getLevel() instanceof ServerLevel level)) return;
         var ledger = LEDGERS.computeIfAbsent(level, key -> new Ledger());
-        var positions = ledger.placed.computeIfAbsent(chunk, key -> new HashSet<>());
+        var positions = ledger.placed.get(chunk);
+        // Opening generated doors or using beds/furnaces must not turn natural
+        // furnishings into player-placed blocks in the relocation ledger.
+        if (before.getBlock() == after.getBlock() && (positions == null || !positions.contains(pos))) return;
+        if (positions == null) {
+            if (after.isAir()) return;
+            positions = new HashSet<>();
+            ledger.placed.put(chunk, positions);
+        }
         if (after.isAir()) positions.remove(pos);
         else positions.add(pos.immutable());
         if (positions.isEmpty()) ledger.placed.remove(chunk);
@@ -197,7 +188,7 @@ public final class FarlandsFeature implements DodoFeature {
                 int slot = cursor;
                 int column = slot & 255;
                 int x = cp.getMinBlockX() + (column & 15), z = cp.getMinBlockZ() + (column >> 4);
-                int y = top(level.getSeed(), x, z, chunk.getMinY(), chunk.getHeight()) + 1 + slot / 256;
+                int y = chunk.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.WORLD_SURFACE, x & 15, z & 15) + 1;
                 if (y >= chunk.getMinY() + chunk.getHeight()) continue;
                 var pos = new BlockPos(x, y, z);
                 if (!chunk.getBlockState(pos).isAir()) continue;

@@ -30,7 +30,7 @@ Anti-xray is bypassed in Farlands chunks: terrain, light, block entities and
 entities are sent normally. Ordinary-world chunks retain anti-xray protection.
 
 The `farlands` feature replaces the configured world border with disposable,
-solid terrain made from pillars and horizontal overhangs. It is enabled by
+solid terrain with repeating bands of cliffs and overhangs. It is enabled by
 default. Operators can use `/dodosmpplugin enable farlands` or
 `/dodosmpplugin disable farlands`. Set its position and diameter with the normal
 `/worldborder center <x> <z>` and `/worldborder set <diameter>` commands.
@@ -39,9 +39,42 @@ diameter to make the Farlands reachable during ordinary play.
 
 Farlands start at the first whole chunk outside the border, up to 15 blocks
 farther out for integer border coordinates. Chunks intersecting the ordinary
-world stay untouched. Generation uses a deterministic column hash, simple
-pillars and layers instead of normal terrain noise, carving, structures or
-decoration. It runs only when chunks are requested. Farlands chunk terrain and
+world stay untouched. Five 256-block-wide square bands repeat as you travel
+outward: tall, porous cliffs inspired by the original Farlands; the previous
+pillar-and-shelf pattern; long, thin floating strips of terrain with trees and
+furnished buildings; the upright pillar pattern made from random Minecraft
+blocks; then repeating triangular stepped ridges separated by deep turquoise
+channels. After 1,280
+blocks the sequence repeats. Band distance
+uses the first fully exterior chunk, symmetrically on all four sides and corners.
+
+Generation uses a small interpolated density lattice and column hashes instead
+of Minecraft's full noise, carving and structure pipeline. Buildings appear in
+roughly one in eight floating-strip chunks and are bounded to their own chunk.
+The seven types are houses, watchtowers, ruins, libraries, workshops, chapels and
+greenhouses. Interiors include beds, tables, stair seats, carpets, bookshelves,
+lanterns, workstations, and empty storage. Houses have stair roofs, chimneys and
+larger windows; towers have accessible floors and crenellated roof decks.
+Natural furniture resets with the building on unload, and no loot or NPCs spawn.
+The third band follows the floating-strip reference: stacked grass/dirt slices
+extend along X, with open space between them, occasional dotted block rows and
+snow-topped strips. Swamp-colored trees have persistent leaves and hanging vines.
+Furnished buildings remain on platforms at varied strip elevations. Only the
+lowest bedrock layer spans the chunk; there is no solid ground mass or vertical
+cross-wall grid in this band.
+
+The fifth band follows the geometric-grid reference: 64-block repeating cells
+contain nested stepped triangular ridges, fine grooves and deep axial/diagonal
+channels. Savanna grass and sandstone give the Overworld terraces a warm color;
+the turquoise-lined channels contain shallow water. Nether and End versions
+keep the same geometry with local stone and dry cyan channel floors.
+Terrain and buildings regenerate
+deterministically from the seed and coordinates, regardless of load order.
+The random band uses a broad palette of solid Minecraft blocks with no fluids,
+falling blocks, block entities, random ticks, signal sources, TNT, or light
+emitters, keeping the random terrain stable and inexpensive. It preserves the
+second band's exact solid/air geometry and bedrock foundation.
+Generation runs only when chunks are requested. Farlands chunk terrain and
 changes are never written to region files, even if the feature is later disabled.
 Existing region data outside the border is left on disk and is ignored while
 Farlands are active. Border changes and feature toggles affect terrain on the
@@ -49,7 +82,7 @@ next chunk load; already loaded chunks keep their current terrain until unloaded
 
 Blocks placed there disappear from their original positions when the chunk
 unloads. Their block states and block entity contents are collected, shuffled,
-and rebuilt above the closest exterior edge chunk. Rebuilding waits until that
+and rebuilt above the actual terrain surface in the closest exterior edge chunk. Rebuilding waits until that
 edge chunk is naturally loaded, places at most 128 blocks per server tick,
 and never forces chunks to load. If a pile is full, remaining blocks wait.
 A compact relocation ledger under the world's `dodosmp-farlands/` directory
