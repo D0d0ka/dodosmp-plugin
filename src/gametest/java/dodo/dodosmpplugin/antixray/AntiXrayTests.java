@@ -37,6 +37,41 @@ import java.util.UUID;
 
 public final class AntiXrayTests {
     @GameTest(maxTicks = 100)
+    public void farlandsBypassesConcealmentAndToggles(GameTestHelper test) {
+        Arena a = new Arena(test, 3, false);
+        Observer observer = observer(a.level, a.eye);
+        var view = AntiXrayFeature.view(observer.player);
+        register(a, view, 0);
+        var ordinary = register(a, view, 2);
+        test.assertTrue(read(a.level, ordinary, a.chest).is(Blocks.STONE), "Ordinary sealed cave remains concealed");
+        var flag = (dodo.dodosmpplugin.farlands.TransientChunk) a.parts[2];
+        var config = DodoConfig.getInstance();
+        boolean enabled = config.isEnabled(AntiXrayFeature.ID);
+        flag.dodo$setFarlands(true);
+        try {
+            var original = packet(a, 2);
+            test.assertTrue(view.filter(original) == original, "Farlands chunk packet is unchanged even after an ordinary mask was cached");
+            test.assertTrue(hasTag(original, a.chest) && view.shown(a.chest), "Farlands chest and block entity NBT are visible");
+            var update = new ClientboundBlockUpdatePacket(a.chest, Blocks.CHEST.defaultBlockState());
+            test.assertTrue(view.filter(update) == update, "Farlands block updates stay real");
+            var blockEntity = ClientboundBlockEntityDataPacket.create(a.level.getBlockEntity(a.chest));
+            test.assertTrue(view.filter(blockEntity) == blockEntity, "Farlands block entity updates are retained");
+            var light = uniformLight(a, 2, 11);
+            test.assertTrue(view.filter(light) == light, "Farlands lighting is unchanged");
+            var entity = new ArmorStand(a.level, a.chest.getX() + .5, a.chest.getY(), a.chest.getZ() + .5);
+            test.assertTrue(view.canSeeEntity(entity), "Farlands entities are not concealed");
+            config.setEnabled(AntiXrayFeature.ID, false); view.prepareTick();
+            config.setEnabled(AntiXrayFeature.ID, true); view.prepareTick();
+            test.assertTrue(view.filter(original) == original && view.shown(a.chest), "Anti-xray toggling preserves the Farlands exemption");
+        } finally {
+            flag.dodo$setFarlands(false);
+            config.setEnabled(AntiXrayFeature.ID, enabled);
+        }
+        test.assertTrue(read(a.level, register(a, view, 2), a.chest).is(Blocks.STONE), "Ordinary chunks still receive concealment");
+        test.succeed();
+    }
+
+    @GameTest(maxTicks = 100)
     public void connectedSpaceAndSealedFarCave(GameTestHelper test) {
         Arena a = new Arena(test, 3, false);
         Observer observer = observer(a.level, a.eye);
@@ -221,6 +256,34 @@ public final class AntiXrayTests {
         long before = AntiXrayFeature.discoveryBudget().totalNodes();
         for (int i = 0; i < 30; i++) step(view, 64);
         test.assertTrue(AntiXrayFeature.discoveryBudget().totalNodes() == before, "Stationary views do not rescan");
+        test.succeed();
+    }
+
+    @GameTest(maxTicks = 100)
+    public void expiredDeadlineDefersChunkPublication(GameTestHelper test) {
+        Arena a = new Arena(test, 3, true);
+        Observer observer = observer(a.level, a.eye);
+        var view = AntiXrayFeature.view(observer.player);
+        registerAll(a, view);
+        drain(view);
+        var config = DodoConfig.getInstance();
+        String old = config.getAntiXrayBlock("minecraft:overworld");
+        try {
+            config.setAntiXrayBlock("minecraft:overworld",
+                    old.equals("minecraft:black_concrete") ? "minecraft:stone" : "minecraft:black_concrete");
+            view.prepareTick();
+            observer.connection.packets.clear();
+            AntiXrayFeature.discoveryBudget().reset(1_000_000_000L, 64);
+            view.refresh(0L);
+            test.assertTrue(view.hasPendingWork(), "Expired publication stays queued");
+            test.assertTrue(observer.connection.packets.isEmpty(), "Expired deadline sends no chunk packets");
+            drain(view);
+            test.assertTrue(lastChunk(observer, a.parts[2].getPos()) != null,
+                    "Deferred chunks publish with the next available budget");
+            test.assertTrue(view.shown(a.chest), "Deferral preserves discovered cells");
+        } finally {
+            config.setAntiXrayBlock("minecraft:overworld", old);
+        }
         test.succeed();
     }
 

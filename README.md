@@ -1,5 +1,67 @@
 # dodosmp plugin
 
+## Runtime warnings and performance (1.2.20)
+
+Build the mod with Java 25. Minecraft 1.21.11 and this mod can run on Java 21;
+the build's Java 25 requirement comes from Loom, not the server runtime.
+
+On Java 25, JNA 5.17.0 reports restricted native access and JOML 1.10.8 reports
+deprecated `sun.misc.Unsafe` memory access. These are Minecraft library warnings,
+not DodoSMP API calls, and do not identify the cause of a slow tick.
+For a Java 25 server, put `--enable-native-access=ALL-UNNAMED` before `-jar` in
+the existing startup command to authorize JNA's native loading. JOML supports
+`-Djoml.nounsafe=true` to select its supported memory-access fallback instead of
+using `Unsafe`; this changes its memory-copy implementation and may affect speed.
+Neither option is a server performance fix. See the
+[Java native-access documentation](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/doc-files/RestrictedMethods.html)
+and [JOML's Java 25 issue](https://github.com/JOML-CI/JOML/issues/384).
+
+Version 1.2.20 batches masked palette construction and checks the anti-xray
+refresh deadline before each additional chunk publication. A packet already in
+progress can finish after the deadline; queued work resumes on later ticks.
+Initial chunk delivery remains synchronous. Lithium does not remove this mod's
+packet-filtering work. A `Can't keep up` message alone cannot establish the
+source of a stall; use a server `/jfr start` / `/jfr stop` recording during the
+affected gameplay to measure generation, packet filtering and other tick work.
+
+## Farlands
+
+Anti-xray is bypassed in Farlands chunks: terrain, light, block entities and
+entities are sent normally. Ordinary-world chunks retain anti-xray protection.
+
+The `farlands` feature replaces the configured world border with disposable,
+solid terrain made from pillars and horizontal overhangs. It is enabled by
+default. Operators can use `/dodosmpplugin enable farlands` or
+`/dodosmpplugin disable farlands`. Set its position and diameter with the normal
+`/worldborder center <x> <z>` and `/worldborder set <diameter>` commands.
+The default vanilla border is near the world's coordinate limit; set a smaller
+diameter to make the Farlands reachable during ordinary play.
+
+Farlands start at the first whole chunk outside the border, up to 15 blocks
+farther out for integer border coordinates. Chunks intersecting the ordinary
+world stay untouched. Generation uses a deterministic column hash, simple
+pillars and layers instead of normal terrain noise, carving, structures or
+decoration. It runs only when chunks are requested. Farlands chunk terrain and
+changes are never written to region files, even if the feature is later disabled.
+Existing region data outside the border is left on disk and is ignored while
+Farlands are active. Border changes and feature toggles affect terrain on the
+next chunk load; already loaded chunks keep their current terrain until unloaded.
+
+Blocks placed there disappear from their original positions when the chunk
+unloads. Their block states and block entity contents are collected, shuffled,
+and rebuilt above the closest exterior edge chunk. Rebuilding waits until that
+edge chunk is naturally loaded, places at most 128 blocks per server tick,
+and never forces chunks to load. If a pile is full, remaining blocks wait.
+A compact relocation ledger under the world's `dodosmp-farlands/` directory
+preserves these blocks across normal saves and restarts; it contains no generated
+terrain. Breaking either natural or placed Farlands blocks gives no block loot,
+container drops or experience. Normal item drops outside the Farlands are unchanged.
+
+Rejoining from the Farlands returns the player to the Overworld's world spawn,
+with this English message:
+
+`Error: Unable to load your spawn location. You have been returned to the world spawn.`
+
 ## Chunk pregeneration
 
 Operators (level 2+) can pregenerate complete chunks around block coordinates

@@ -5,6 +5,6 @@
   "name": "DodoSMP server tests",
   "environment": "server",
   "entrypoints": {
-    "fabric-gametest": ["dodo.dodosmpplugin.feature.BotTests", "dodo.dodosmpplugin.feature.ShopTests", "dodo.dodosmpplugin.antixray.AntiXrayTests", "dodo.dodosmpplugin.anticheat.AntiCheatTests", "dodo.dodosmpplugin.feature.HealthIndicatorTests", "dodo.dodosmpplugin.feature.ScytheShieldTests", "dodo.dodosmpplugin.feature.CombatLogTests", "dodo.dodosmpplugin.feature.FishingStasisTests", "dodo.dodosmpplugin.feature.OptimizationTests", "dodo.dodosmpplugin.feature.OptimizationWorkTests", "dodo.dodosmpplugin.feature.OptimizationMobTests", "dodo.dodosmpplugin.command.WorldBorderTests", "dodo.dodosmpplugin.command.PregenerationTests"]
+    "fabric-gametest": ["dodo.dodosmpplugin.feature.BotTests", "dodo.dodosmpplugin.feature.ShopTests", "dodo.dodosmpplugin.antixray.AntiXrayTests", "dodo.dodosmpplugin.anticheat.AntiCheatTests", "dodo.dodosmpplugin.feature.HealthIndicatorTests", "dodo.dodosmpplugin.feature.ScytheShieldTests", "dodo.dodosmpplugin.feature.CombatLogTests", "dodo.dodosmpplugin.feature.FishingStasisTests", "dodo.dodosmpplugin.feature.OptimizationTests", "dodo.dodosmpplugin.feature.OptimizationWorkTests", "dodo.dodosmpplugin.feature.OptimizationMobTests", "dodo.dodosmpplugin.command.WorldBorderTests", "dodo.dodosmpplugin.command.PregenerationTests", "dodo.dodosmpplugin.feature.FarlandsTests"]
   }
 }

@@ -1,5 +1,20 @@
 # DodoSMP Plugin — Agent Instructions
 
+## Language
+
+- Write all new code comments, documentation, commands, logs, and player-facing messages in English.
+- Preserve existing identifiers and behavior when changing older non-English code.
+
+## Farlands
+
+- `farlands` replaces the configured world border with disposable terrain in fully exterior chunks.
+- Never save Farlands terrain to region files, including after toggling the feature off or moving the border.
+- Farlands chunk loading runs on generation workers. Construct disposable protochunks directly; never call `ChunkMap.createEmptyChunk` there because it mutates the server-thread-only chunk type cache.
+- Preserve the compact player-block relocation ledger, including block entity contents. Rebuild only in already loaded exterior edge chunks, with bounded work per tick.
+- Breaking blocks in Farlands gives no block loot, container drops, or experience.
+- Farlands chunks bypass anti-xray terrain, lighting, block entity, and entity concealment, including after feature toggles or border changes.
+- Rejoining from Farlands returns the player to the world spawn with the English message: `Error: Unable to load your spawn location. You have been returned to the world spawn.`
+
 Server-side Fabric mod for Minecraft 1.21.11. **Mojang official mappings** (not Yarn).
 
 ## Build

@@ -17,6 +17,7 @@ import dodo.dodosmpplugin.feature.FishingStasisFeature;
 import dodo.dodosmpplugin.feature.OptimizationFeature;
 import dodo.dodosmpplugin.feature.ShopFeature;
 import dodo.dodosmpplugin.feature.BotFeature;
+import dodo.dodosmpplugin.feature.FarlandsFeature;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.minecraft.resources.Identifier;
@@ -57,7 +58,8 @@ public class DodosmpPlugin implements ModInitializer {
                 new FishingStasisFeature(),
                 new OptimizationFeature(),
                 new ShopFeature(),
-                new BotFeature()
+                new BotFeature(),
+                new FarlandsFeature()
         );
 
         // Registreeri kõik feature'id (igaüks kontrollib ise, kas on config-is lubatud)

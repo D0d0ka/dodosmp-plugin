@@ -57,6 +57,7 @@ public final class AntiXrayFeature implements DodoFeature {
     public static DiscoveryBudget discoveryBudget() { return DISCOVERY_BUDGET; }
 
     public static void worldChanged(ServerLevel level, BlockPos pos, BlockState before, BlockState after) {
+        if (FarlandsFeature.disposable(level, pos)) return;
         SurfaceProfiles.changed(level, pos, before, after);
         if (ClientWorldView.traversable(before) != ClientWorldView.traversable(after)) {
             dodo.dodosmpplugin.antixray.SectionVisibility.changed(level, net.minecraft.core.SectionPos.asLong(pos));

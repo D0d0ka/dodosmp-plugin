@@ -258,7 +258,7 @@ public final class AntiCheat {
         if (!player.isWithinBlockInteractionRange(pos, .25)) {
             return !violation(player, ViolationType.REACH, "block reach");
         }
-        if (!player.level().hasChunkAt(pos)) return false;
+        if (player.level().getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4) == null) return false;
         Vec3 center = Vec3.atCenterOf(pos);
         if (visible(player, center, pos)) return true;
         // Face samples allow legitimate mining around slab/stair edges.
@@ -302,7 +302,8 @@ public final class AntiCheat {
     }
 
     public static void resyncBlock(ServerPlayer player, BlockPos pos) {
-        if (player.connection == null || !player.level().hasChunkAt(pos)) return;
+        if (player.connection == null
+                || player.level().getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4) == null) return;
         player.connection.send(new ClientboundBlockUpdatePacket(player.level(), pos));
     }
 

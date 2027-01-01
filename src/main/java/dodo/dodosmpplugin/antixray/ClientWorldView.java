@@ -3,6 +3,7 @@ package dodo.dodosmpplugin.antixray;
 import dodo.dodosmpplugin.DodoConfig;
 import dodo.dodosmpplugin.DodosmpPlugin;
 import dodo.dodosmpplugin.feature.AntiXrayFeature;
+import dodo.dodosmpplugin.feature.FarlandsFeature;
 import dodo.dodosmpplugin.mixin.AntiXrayBlockEntityInfoAccessor;
 import dodo.dodosmpplugin.mixin.AntiXrayChunkDataAccessor;
 import it.unimi.dsi.fastutil.longs.*;
@@ -131,7 +132,7 @@ public final class ClientWorldView {
         if (packet instanceof ClientboundLevelChunkWithLightPacket chunk) {
             LevelChunk real = level.getChunkSource().getChunkNow(chunk.getX(), chunk.getZ());
             if (real == null) return AntiXrayFeature.enabled() ? null : packet;
-            if (!AntiXrayFeature.enabled()) {
+            if (!AntiXrayFeature.enabled() || FarlandsFeature.transientChunk(real)) {
                 chunks.put(real.getPos().toLong(), new ChunkView(real, null));
                 return packet;
             }
@@ -175,6 +176,7 @@ public final class ClientWorldView {
         if (packet instanceof ClientboundLightUpdatePacket light) {
             ChunkView known = chunks.get(ChunkPos.asLong(light.getX(), light.getZ()));
             if (known == null) return null;
+            if (FarlandsFeature.transientChunk(known.real)) return packet;
             var copy = new ClientboundLightUpdatePacket(known.real.getPos(), level.getLightEngine(), new BitSet(), new BitSet());
             copyLight(light.getLightData(), copy.getLightData()); maskLight(copy.getLightData(), known);
             return copy;
@@ -217,13 +219,21 @@ public final class ClientWorldView {
             if (kind == SurfaceProfiles.FULL && (visibility == null || visibility.published.isEmpty())) {
                 target = new LevelChunkSection(coverPalette, source.getBiomes());
             } else {
-                target = new LevelChunkSection(coverPalette.copy(), source.getBiomes());
+                PalettedContainer<BlockState> states = coverPalette.copy();
                 BitSet cells = visibleCells(known, section);
-                for (int cell = cells.nextSetBit(0); cell >= 0; cell = cells.nextSetBit(cell + 1)) {
-                    int x = cell & 15, y = cell >> 8, z = (cell >> 4) & 15;
-                    BlockState actual = source.getBlockState(x, y, z);
-                    if (actual != cover) target.setBlockState(x, y, z, actual, false);
+                // This palette is private until construction; count blocks once
+                // afterwards instead of updating section counters for every cell.
+                states.acquire();
+                try {
+                    for (int cell = cells.nextSetBit(0); cell >= 0; cell = cells.nextSetBit(cell + 1)) {
+                        int x = cell & 15, y = cell >> 8, z = (cell >> 4) & 15;
+                        BlockState actual = source.getBlockState(x, y, z);
+                        if (actual != cover) states.getAndSetUnchecked(x, y, z, actual);
+                    }
+                } finally {
+                    states.release();
                 }
+                target = new LevelChunkSection(states, source.getBiomes());
             }
             sections[section] = target;
             known.rendered[section] = new Rendered(source, revision, known.mask, cover, published, target);
@@ -303,7 +313,9 @@ public final class ClientWorldView {
     }
 
     private void enqueue(long section, boolean urgent) {
-        if (level.isOutsideBuildHeight(SectionPos.y(section) << 4) || !chunks.containsKey(SectionPos.sectionToChunk(section))) return;
+        if (level.isOutsideBuildHeight(SectionPos.y(section) << 4)) return;
+        ChunkView chunk = chunks.get(SectionPos.sectionToChunk(section));
+        if (chunk == null || chunk.mask == null) return;
         boolean added = pending.add(section);
         if (urgent) priority.enqueue(section);
         else if (added) queue.enqueue(section);
@@ -329,7 +341,7 @@ public final class ClientWorldView {
         // Bulk chunk palettes apply each newly revealed section atomically on
         // vanilla clients, without thousands of individual block-update calls.
         int sent = 0;
-        while (!dirty.isEmpty() && sent < 4 && budget.publish()) {
+        while (!dirty.isEmpty() && sent < 4 && System.nanoTime() < deadline && budget.publish()) {
             long key = dirty.removeFirstLong(); ChunkView chunk = chunks.get(key);
             if (chunk != null) player.connection.send(new ClientboundLevelChunkWithLightPacket(chunk.real, level.getLightEngine(), null, null));
             sent++;
@@ -469,7 +481,9 @@ public final class ClientWorldView {
     public boolean shown(BlockPos pos) { return shown(pos.getX(), pos.getY(), pos.getZ()); }
     private boolean shown(int x, int y, int z) {
         ChunkView chunk = chunks.get(ChunkPos.asLong(x >> 4, z >> 4));
-        if (chunk == null || chunk.mask == null) return false;
+        if (chunk == null) return false;
+        if (FarlandsFeature.transientChunk(chunk.real)) return true;
+        if (chunk.mask == null) return false;
         if (level.isOutsideBuildHeight(y) || !chunk.mask.contains(x, y, z)) return true;
         SectionState section = chunk.sections[level.getSectionIndex(y)];
         return section != null && section.published.get(((y & 15) << 8) | ((z & 15) << 4) | (x & 15));
